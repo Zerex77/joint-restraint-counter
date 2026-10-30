@@ -93,6 +93,63 @@ def _rgb(c):
     return ArrayObject([FloatObject(v) for v in c])
 
 
+def add_ink(writer, page, segs, color, width, opacity, subject, contents):
+    """Wide translucent strokes along the pipe (segments in PDF user space), one markup."""
+    if not segs:
+        return
+    xs = [v for s in segs for v in (s[0], s[2])]
+    ys = [v for s in segs for v in (s[1], s[3])]
+    pad = width
+    x0, y0, x1, y1 = min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
+    ops = [f"q {color[0]:.3f} {color[1]:.3f} {color[2]:.3f} RG {width:.2f} w 1 J 1 j /GS0 gs"]
+    for a, b, c, d in segs:
+        ops.append(f"{a - x0:.2f} {b - y0:.2f} m {c - x0:.2f} {d - y0:.2f} l S")
+    ops.append("Q")
+    s = DecodedStreamObject()
+    s.set_data(' '.join(ops).encode('latin-1'))
+    gs = DictionaryObject({NameObject('/Type'): NameObject('/ExtGState'), NameObject('/CA'): FloatObject(opacity),
+                           NameObject('/ca'): FloatObject(opacity)})
+    s.update({NameObject('/Type'): NameObject('/XObject'), NameObject('/Subtype'): NameObject('/Form'),
+              NameObject('/BBox'): ArrayObject([FloatObject(0), FloatObject(0), FloatObject(x1 - x0), FloatObject(y1 - y0)]),
+              NameObject('/Resources'): DictionaryObject({NameObject('/ExtGState'): DictionaryObject(
+                  {NameObject('/GS0'): writer._add_object(gs)})})})
+    ap = writer._add_object(s)
+    ink = ArrayObject([ArrayObject([FloatObject(a), FloatObject(b), FloatObject(c), FloatObject(d)]) for a, b, c, d in segs])
+    a = DictionaryObject({
+        NameObject('/Type'): NameObject('/Annot'), NameObject('/Subtype'): NameObject('/Ink'),
+        NameObject('/Rect'): ArrayObject([FloatObject(x0), FloatObject(y0), FloatObject(x1), FloatObject(y1)]),
+        NameObject('/InkList'): ink, NameObject('/C'): _rgb(color), NameObject('/CA'): FloatObject(opacity),
+        NameObject('/BS'): DictionaryObject({NameObject('/W'): FloatObject(width)}), NameObject('/F'): NumberObject(4),
+        NameObject('/T'): TextStringObject(AUTHOR), NameObject('/Subj'): TextStringObject(subject),
+        NameObject('/Contents'): TextStringObject(contents),
+        NameObject('/M'): TextStringObject(datetime.datetime.now().strftime("D:%Y%m%d%H%M%S")),
+        NameObject('/AP'): DictionaryObject({NameObject('/N'): ap})})
+    _attach(writer, page, a)
+
+
+def add_dot(writer, page, pt, color, label, contents):
+    """small numbered dot at a fitting on the pipe (PDF user space)"""
+    x, y = pt
+    r = 3.2
+    txt = _latin(label)
+    w = r * 2 + len(txt) * 4.0 + 3
+    ap = DecodedStreamObject()
+    ap.set_data((f"q {color[0]:.3f} {color[1]:.3f} {color[2]:.3f} rg 0 0 0 RG 0.8 w "
+                 f"{0.6:.2f} {0.6:.2f} {2 * r:.2f} {2 * r:.2f} re B "
+                 f"BT /Helv 6.5 Tf {2 * r + 2:.2f} {r - 2.2:.2f} Td ({_esc(txt)}) Tj ET Q").encode('latin-1'))
+    ap.update({NameObject('/Type'): NameObject('/XObject'), NameObject('/Subtype'): NameObject('/Form'),
+               NameObject('/BBox'): ArrayObject([FloatObject(0), FloatObject(0), FloatObject(w), FloatObject(2 * r + 1.2)]),
+               NameObject('/Resources'): _font_res(writer)})
+    a = DictionaryObject({
+        NameObject('/Type'): NameObject('/Annot'), NameObject('/Subtype'): NameObject('/Square'),
+        NameObject('/Rect'): ArrayObject([FloatObject(x - r), FloatObject(y - r), FloatObject(x - r + w), FloatObject(y + r + 1.2)]),
+        NameObject('/C'): _rgb((0, 0, 0)), NameObject('/IC'): _rgb(color), NameObject('/F'): NumberObject(4),
+        NameObject('/T'): TextStringObject(AUTHOR), NameObject('/Subj'): TextStringObject('Joint restraint - fitting on pipe'),
+        NameObject('/Contents'): TextStringObject(contents),
+        NameObject('/AP'): DictionaryObject({NameObject('/N'): writer._add_object(ap)})})
+    _attach(writer, page, a)
+
+
 def add_box(writer, page, geom, box, color, subject, contents, dashed=False, width=2.0):
     u0, v0, u1, v1 = box
     w, h = u1 - u0, v1 - v0
@@ -252,7 +309,7 @@ def place_label(box, w, h, taken, geom):
 
 # ------------------------------------------------------------ summary sheet
 
-def summary_pdf(project, result, sets, settings, table_info, fits):
+def summary_pdf(project, result, sets, settings, table_info, fits, pipe_info=None):
     buf = io.BytesIO()
     W, H = landscape((11 * 72, 17 * 72))
     c = canvas.Canvas(buf, pagesize=(W, H))
@@ -343,6 +400,13 @@ def summary_pdf(project, result, sets, settings, table_info, fits):
         c.setLineWidth(2)
         c.rect(50, y[0] - 2, 22, 11)
         text(t2, 10, x=80)
+    if pipe_info and pipe_info.get('pt_per_ft'):
+        c.setStrokeColorRGB(0.3, 0.5, 0.9)
+        c.setLineWidth(7)
+        c.line(50, y[0] + 3, 72, y[0] + 3)
+        text(f"Shaded pipe: restrained length along the utility line, drawn at 1\" = {pipe_info['ft_per_in']}' "
+             f"({'measured from fitting stations' if pipe_info.get('auto') else 'scale entered in the tool'}). "
+             f"{pipe_info['placed']} of {pipe_info['counted']} counted fittings were found on the drawing.", 10, x=80)
     text('Every markup is a PDF annotation (author "Joint Restraint Counter") and appears in the Bluebeam Markups List.',
          9.5, color=(0.35, 0.4, 0.45))
     c.showPage()
@@ -352,10 +416,10 @@ def summary_pdf(project, result, sets, settings, table_info, fits):
 
 # ------------------------------------------------------------ whole set
 
-def build(plan_path, project, result, sets, settings, tables, fits, sheets, table_info):
+def build(plan_path, project, result, sets, settings, tables, fits, sheets, table_info, pipe_info=None):
     reader = PdfReader(plan_path)
     writer = PdfWriter()
-    summ = PdfReader(io.BytesIO(summary_pdf(project, result, sets, settings, table_info, fits)))
+    summ = PdfReader(io.BytesIO(summary_pdf(project, result, sets, settings, table_info, fits, pipe_info)))
     for p in summ.pages:
         writer.add_page(p)
     nsum = len(summ.pages)
@@ -366,6 +430,31 @@ def build(plan_path, project, result, sets, settings, tables, fits, sheets, tabl
     for g in result.get('overlaps', []):
         shared_ids.update(g.get('ids', []))
     marked_pages = set()
+    # restrained lengths along the drawn pipes
+    zone_note = None
+    if pipe_info and pipe_info.get('pages') and pipe_info.get('pt_per_ft'):
+        from . import pipes as P
+        lines_lbl = {}
+        for i, info in pipe_info['pages'].items():
+            if not info:
+                continue
+            cover, marks = P.zones(info, fits, i, pipe_info['pt_per_ft'], sets, settings)
+            page = writer.pages[nsum + i]
+            for rgb, segs in cover.items():
+                col = tuple(v / 255 for v in rgb)
+                line = info.get('line_of', {}).get(rgb, 'utility line')
+                add_ink(writer, page, segs, col, 9.0, 0.38, f'Joint restraint - restrained pipe ({line})',
+                        f'Restrained pipe on the {line}: every pipe joint inside the shaded length is restrained '
+                        f'(restrained length from the table, drawn at 1" = {pipe_info["ft_per_in"]}\').')
+            for fid, rgb, pt in marks:
+                f = next(x for x in fits if x['id'] == fid)
+                d = detail.get(fid)
+                add_dot(writer, page, pt, tuple(v / 255 for v in rgb), f"#{fid}",
+                        f"#{fid} {_size_txt(f)} {vocab.FIT_LABEL.get(f['kind'], f['kind'])}" +
+                        (f": {d['legs']}" if d else ''))
+            if cover:
+                marked_pages.add(i)
+        zone_note = pipe_info
     # one box + one label per callout block (a block can hold several fittings: TEE W/ GATE VALVE)
     blocks = {}
     for f in fits:

@@ -144,6 +144,7 @@ small.m{color:var(--mute)}
           <label><input type="radio" name="method" value="conservative" onchange="setMethod(this.value)"> Conservative: ceil(L / pipe length) per leg</label><br>
           <label><input type="radio" name="method" value="strict" onchange="setMethod(this.value)"> Strict: only bells closer than L to the fitting</label>
           <label style="display:block;margin-top:10px"><input type="checkbox" id="net" onchange="setNet(this.checked)"> Net out overlapping restrained lengths (by station)</label>
+          <div id="pipebox" style="margin-top:12px"></div>
           <p class="sub" style="margin:14px 0 6px"><b>Each utility line</b></p>
           <table id="lines"></table>
           <p class="sub" style="margin-top:14px;font-size:12px">Fitting joint restraints are one per fitting joint (bend 2, tee 3, valve 2, plug 1, reducer 2). Pipe joint restraints are the bells inside the restrained length on each leg. Duplicate callouts (same fitting at the same station on plan, profile or another sheet) are left out in step 2. With netting on, fittings on the same alignment that are closer than their restrained lengths share pipe joints, so each joint is counted once. Fittings with no station can't be placed and are counted on their own.</p>
@@ -336,6 +337,7 @@ async function addFit(){
 }
 /* ---------------- results */
 async function setMethod(m){S=await api('/api/settings',{method:m}); render()}
+async function setScale(v){S=await api('/api/settings',{plan_ft_per_in:v}); render()}
 async function setNet(v){S=await api('/api/settings',{net_overlaps:v}); render()}
 async function setLine(line,ch){S=await api('/api/settings',{lines:{[line]:ch}}); render()}
 function renderResults(){
@@ -345,6 +347,12 @@ function renderResults(){
     return `<tr><td>${esc(l)}</td><td><select onchange="setLine('${esc(l)}',{set:this.value})">${S.sets.map(s=>`<option value="${esc(s.id)}" ${s.id==c.set?'selected':''}>${esc(s.name)}</option>`).join('')||'<option>(no table)</option>'}</select></td>
     <td class="n"><input type="number" style="width:60px" value="${c.joint_len}" onchange="setLine('${esc(l)}',{joint_len:this.value})"></td></tr>`}).join('');
   $('net').checked=S.settings.net_overlaps!==false;
+  const pi=S.pipe||{};
+  $('pipebox').innerHTML = pi.pt_per_ft ? `<p class="sub" style="margin:0 0 4px"><b>Restrained pipe on the marked-up plans</b></p>
+     <div class="row">Plan scale 1" = <input type="number" style="width:70px" value="${S.settings.plan_ft_per_in||''}" placeholder="${pi.ft_per_in}" onchange="setScale(this.value)"> ft
+     <small class="m">${pi.auto?'measured from the fitting stations':'entered'}; leave blank for automatic</small></div>
+     <small class="m">${pi.placed} of ${pi.counted} counted schedule fittings were found on the pipe drawing and get their restrained length shaded along the pipe.</small>`
+   : (S.fits.some(f=>f.source=='schedule') ? `<p class="sub" style="margin:0"><small class="m">The utility lines couldn't be traced on these sheets (they need colour-coded pipes with tagged callouts), so the marked-up plans show the schedule labels only.</small></p>` : '');
   const R=S.result; if(!R)return; const t=R.totals;
   const dups=S.fits.filter(f=>f.dup_of&&!f.include).length;
   let ov='';

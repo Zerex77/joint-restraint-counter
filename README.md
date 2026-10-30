@@ -52,6 +52,14 @@ It runs as a single Windows `.exe`: nothing to install, and nothing leaves your 
   * `*` after PIPE JT: shares restrained pipe with nearby fittings; the summary sheet counts it once
 * bookmarks to the summary and every marked sheet
 
+* **restrained pipe shaded along the utility lines** (colour-coded plans): each fitting from the
+  structure schedules is found on the drawing by following its callout tag ([FM-11], [W-129]) and
+  leader to the pipe; its restrained length is shaded along that pipe in the line's colour, around
+  curves and through bends, with a numbered dot at the fitting. Zones stay on the pipe they start on
+  (they don't run up hydrant or service laterals). The drawing scale is measured from the fittings'
+  stations and snapped to a standard scale (e.g. 1" = 40'); you can type it in step 3 instead.
+  Fittings whose tag or leader can't be followed are still counted, just not shaded.
+
 The markups are real PDF annotations (rectangles and text boxes, author *Joint Restraint Counter*),
 so in Bluebeam they show in the **Markups List** and can be moved, edited, hidden, filtered or
 exported like any other markup. Rotated sheets are handled; labels read upright.

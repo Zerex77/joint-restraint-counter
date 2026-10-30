@@ -1,0 +1,492 @@
+"""Finding fittings on the drawn utility pipes, so restrained lengths can be drawn along them.
+
+On colour-coded utility plans each line (water, reuse, force main) is drawn in its own colour:
+  * the pipe itself is the heaviest stroke of that colour
+  * each fitting has a tag box ([FM-11], [W-129]) with a leader running to the fitting on the pipe
+Tags are read with OCR and matched to the structure schedule numbers. A pipe is kept as a
+network of segments (gaps for the dashed linetype's letters are bridged), and distances are
+measured along that network, so a restrained length follows the pipe around curves and into
+branches. The drawing scale comes from pairs of located fittings: distance along the pipe
+against the difference in their stations.
+"""
+import collections
+import ctypes
+import heapq
+import math
+
+import numpy as np
+
+from .pdftext import PDFIUM_LOCK
+
+GAP = 30.0          # bridge pipe linetype gaps (where the 'W' / 'FM' letters sit) up to this many points
+MIN_PIECE = 18.0    # heavier strokes shorter than this are the linetype's letters, not pipe
+
+
+# ------------------------------------------------------------ vector paths
+
+def page_paths(doc, pgi):
+    """[(rgb, width, [(x, y), ...])] stroked paths in PDF user space (forms included)."""
+    import pypdfium2.raw as R
+    out = []
+    with PDFIUM_LOCK:
+        page = doc[pgi]
+        try:
+            def walk(n, get):
+                for k in range(n):
+                    o = get(k)
+                    t = R.FPDFPageObj_GetType(o)
+                    if t == R.FPDF_PAGEOBJ_FORM:
+                        walk(R.FPDFFormObj_CountObjects(o), lambda j, o=o: R.FPDFFormObj_GetObject(o, j))
+                        continue
+                    if t != R.FPDF_PAGEOBJ_PATH:
+                        continue
+                    r, g, b, a = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+                    if not R.FPDFPageObj_GetStrokeColor(o, r, g, b, a):
+                        continue
+                    rgb = (r.value, g.value, b.value)
+                    if max(rgb) - min(rgb) < 40:            # black / greys: not a colour-coded line
+                        continue
+                    m = R.FS_MATRIX()
+                    R.FPDFPageObj_GetMatrix(o, m)
+                    pts = []
+                    x, y = ctypes.c_float(), ctypes.c_float()
+                    for i in range(R.FPDFPath_CountSegments(o)):
+                        seg = R.FPDFPath_GetPathSegment(o, i)
+                        R.FPDFPathSegment_GetPoint(seg, x, y)
+                        pts.append((m.a * x.value + m.c * y.value + m.e, m.b * x.value + m.d * y.value + m.f))
+                    w = ctypes.c_float()
+                    R.FPDFPageObj_GetStrokeWidth(o, w)
+                    scale = math.sqrt(abs(m.a * m.d - m.b * m.c)) or 1.0
+                    out.append((rgb, round(w.value * scale, 3), pts))
+            walk(R.FPDFPage_CountObjects(page.raw), lambda k: R.FPDFPage_GetObject(page.raw, k))
+        finally:
+            page.close()
+    return out
+
+
+def _plen(p):
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(p, p[1:]))
+
+
+def split_paths(paths):
+    """Per colour: pipe polylines (the heaviest stroke weight carrying real length) and thin ones."""
+    by = collections.defaultdict(lambda: collections.defaultdict(float))
+    for rgb, w, pts in paths:
+        by[rgb][w] += _plen(pts)
+    pipes, thin = collections.defaultdict(list), collections.defaultdict(list)
+    for rgb, wl in by.items():
+        total = sum(wl.values())
+        if total < 300:
+            continue
+        heavy = max((w for w, L in wl.items() if L > 0.15 * total), default=None)
+        thinw = min(wl)
+        for prgb, w, pts in paths:
+            if prgb != rgb or len(pts) < 2:
+                continue
+            if w == heavy and heavy > thinw * 1.5:
+                if _plen(pts) >= MIN_PIECE:
+                    pipes[rgb].append(pts)
+            elif w < (heavy or 0):
+                thin[rgb].append(pts)
+    return pipes, thin
+
+
+# ------------------------------------------------------------ pipe network
+
+class Network:
+    def __init__(self, polys):
+        self.nodes = []                    # (x, y)
+        self.adj = collections.defaultdict(list)     # node -> [(node, length, seg index or -1)]
+        self.segs = []                     # (node a, node b)
+        grid = {}
+
+        def node(p):
+            key = (round(p[0] / 0.6), round(p[1] / 0.6))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    n = grid.get((key[0] + dx, key[1] + dy))
+                    if n is not None:
+                        return n
+            self.nodes.append(p)
+            grid[key] = len(self.nodes) - 1
+            return grid[key]
+        for p in polys:
+            for a, b in zip(p, p[1:]):
+                L = math.hypot(b[0] - a[0], b[1] - a[1])
+                if L < 0.3:
+                    continue
+                na, nb = node(a), node(b)
+                if na == nb:
+                    continue
+                k = len(self.segs)
+                self.segs.append((na, nb))
+                self.adj[na].append((nb, L, k))
+                self.adj[nb].append((na, L, k))
+        # bridge linetype gaps: loose ends close to another node
+        ends = [n for n, v in self.adj.items() if len(v) == 1]
+        P = np.array(self.nodes) if self.nodes else np.zeros((0, 2))
+        for n in ends:
+            if not len(P):
+                break
+            dd = np.hypot(P[:, 0] - P[n, 0], P[:, 1] - P[n, 1])
+            near = [int(m) for m in np.nonzero(dd <= GAP)[0] if m != n]
+            # prefer another loose end lying ahead of this one
+            real = [x for x in self.adj[n] if x[2] >= 0]
+            if not real:
+                continue
+            nb = real[0][0]
+            vx, vy = P[n, 0] - P[nb, 0], P[n, 1] - P[nb, 1]
+            vl = math.hypot(vx, vy) or 1
+            best = None
+            for m in near:
+                if any(x[0] == m for x in self.adj[n]):
+                    continue
+                wx, wy = P[m, 0] - P[n, 0], P[m, 1] - P[n, 1]
+                wl = math.hypot(wx, wy) or 1
+                cos = (vx * wx + vy * wy) / (vl * wl)
+                if cos > (0.8 if dd[m] < 12 else 0.93) and (best is None or dd[m] < best[0]):
+                    best = (dd[m], m)
+            if best:
+                self.adj[n].append((best[1], best[0], -1))
+                self.adj[best[1]].append((n, best[0], -1))
+
+    def snap(self, p, reach):
+        """closest point on the network: (distance, seg index, t, point)"""
+        best = None
+        for k, (a, b) in enumerate(self.segs):
+            A, B = self.nodes[a], self.nodes[b]
+            dx, dy = B[0] - A[0], B[1] - A[1]
+            L2 = dx * dx + dy * dy
+            t = max(0.0, min(1.0, ((p[0] - A[0]) * dx + (p[1] - A[1]) * dy) / L2))
+            q = (A[0] + t * dx, A[1] + t * dy)
+            d = math.hypot(p[0] - q[0], p[1] - q[1])
+            if d <= reach and (best is None or d < best[0]):
+                best = (d, k, t, q)
+        return best
+
+    def seg_len(self, k):
+        a, b = self.segs[k]
+        A, B = self.nodes[a], self.nodes[b]
+        return math.hypot(B[0] - A[0], B[1] - A[1])
+
+    def dist_from(self, k, t, limit, side=None, max_turn=65):
+        """shortest distance along the pipe from a point on segment k to every node, following the
+        pipe through junctions (no turns sharper than max_turn degrees, so a zone on the main
+        doesn't run up a hydrant or service lateral). side 'a' / 'b': start toward that end only."""
+        a, b = self.segs[k]
+        L = self.seg_len(k)
+        cos_lim = math.cos(math.radians(max_turn))
+        best = {}
+        h = []
+        if side in (None, 'a'):
+            heapq.heappush(h, (t * L, a, b))
+        if side in (None, 'b'):
+            heapq.heappush(h, ((1 - t) * L, b, a))
+        seen = set()
+        N = self.nodes
+        while h:
+            d, n, prev = heapq.heappop(h)
+            if d > limit or (n, prev) in seen:
+                continue
+            seen.add((n, prev))
+            if d < best.get(n, math.inf):
+                best[n] = d
+            vx, vy = N[n][0] - N[prev][0], N[n][1] - N[prev][1]
+            vl = math.hypot(vx, vy) or 1.0
+            for m, w, _ in self.adj[n]:
+                if m == prev:
+                    continue
+                wx, wy = N[m][0] - N[n][0], N[m][1] - N[n][1]
+                wl = math.hypot(wx, wy) or 1.0
+                if (vx * wx + vy * wy) / (vl * wl) < cos_lim:
+                    continue
+                if (m, n) not in seen:
+                    heapq.heappush(h, (d + w, m, n))
+        return best
+
+    def covered(self, k0, t0, dist, R, side=None):
+        """pieces of segments within R of the source: [(seg, from t, to t)]"""
+        out = []
+        for k, (a, b) in enumerate(self.segs):
+            L = self.seg_len(k)
+            if k == k0:
+                lo = t0 - R / L if side in (None, 'a') else t0
+                hi = t0 + R / L if side in (None, 'b') else t0
+                out.append((k, max(0.0, lo), min(1.0, hi)))
+                continue
+            da, db = dist.get(a, math.inf), dist.get(b, math.inf)
+            if da > R and db > R:
+                continue
+            if da + L <= R or db + L <= R:
+                out.append((k, 0.0, 1.0))
+                continue
+            if da <= R:
+                out.append((k, 0.0, min(1.0, (R - da) / L)))
+            if db <= R:
+                out.append((k, max(0.0, 1 - (R - db) / L), 1.0))
+        return out
+
+
+# ------------------------------------------------------------ tags and leaders
+
+def find_tags(thin):
+    tags = []
+    for rgb, polys in thin.items():
+        for xy in polys:
+            if not 4 <= len(xy) <= 6:
+                continue
+            xs = [p[0] for p in xy]
+            ys = [p[1] for p in xy]
+            w, h = max(xs) - min(xs), max(ys) - min(ys)
+            if 15 < w < 90 and 5 < h < 20:
+                tags.append(dict(rgb=rgb, box=(min(xs), min(ys), max(xs), max(ys))))
+    return tags
+
+
+def read_tags(doc, pgi, H, tags):
+    from . import ocr
+    if not tags or not ocr.available():
+        return
+    crops = []
+    for t in tags:
+        x0, y0, x1, y1 = t['box']
+        w = x1 - x0
+        crops.append(ocr.render(doc, pgi, 500, (x0 + w * 0.36, H - y1 + 1.2, x1 - 1.2, H - y0 - 1.2)))
+    for t, n in zip(tags, ocr.stitch_ocr(crops, wl='0123456789')):
+        t['no'] = n.replace(' ', '')
+
+
+def follow_leaders(thin, tags, nets, reach=25):
+    for t in tags:
+        net = nets.get(t['rgb'])
+        if net is None:
+            continue
+        x0, y0, x1, y1 = t['box']
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        best = None
+        for xy in thin[t['rgb']]:
+            if all(x0 - 1 <= p[0] <= x1 + 1 and y0 - 1 <= p[1] <= y1 + 1 for p in xy):
+                continue
+            for end, other in ((xy[0], xy[-1]), (xy[-1], xy[0])):
+                ex = max(x0 - end[0], 0, end[0] - x1)
+                ey = max(y0 - end[1], 0, end[1] - y1)
+                if math.hypot(ex, ey) > 3 or math.hypot(other[0] - cx, other[1] - cy) < 20:
+                    continue
+                s = net.snap(other, reach)
+                if s and (best is None or s[0] < best[0]):
+                    best = s
+        if best:
+            t['at'] = dict(seg=best[1], t=best[2], pt=best[3])
+
+
+def analyze_page(doc, pgi):
+    """-> dict(nets={rgb: Network}, tags=[...]) for one utility sheet, or None"""
+    with PDFIUM_LOCK:
+        pg = doc[pgi]
+        H = pg.get_size()[1] if (pg.get_rotation() % 180 == 0) else pg.get_size()[0]
+        mb = pg.get_mediabox()
+        pg.close()
+    H = mb[3]
+    paths = page_paths(doc, pgi)
+    pipes, thin = split_paths(paths)
+    if not pipes:
+        return None
+    nets = {rgb: Network(p) for rgb, p in pipes.items()}
+    tags = find_tags(thin)
+    read_tags(doc, pgi, H, tags)
+    follow_leaders(thin, tags, nets)
+    return dict(nets=nets, tags=[t for t in tags if t.get('at') and t.get('no')])
+
+
+# ------------------------------------------------------------ placing fittings
+
+def place(fits, pages, sheets_info):
+    """Match tags to schedule fittings (same sheet, same number, line learned from colour).
+    Sets f['onpipe'] = dict(page, rgb, seg, t, pt)."""
+    for i, info in pages.items():
+        if not info:
+            continue
+        by_no = collections.defaultdict(list)
+        for f in fits:
+            if f.get('ref') and f['page'] == i:
+                by_no[f['ref'].split('|')[1]].append(f)
+        # which line is each colour? vote by tag numbers found in that line's schedule
+        votes = collections.defaultdict(collections.Counter)
+        for t in info['tags']:
+            for f in by_no.get(t['no'], []):
+                votes[t['rgb']][f['line']] += 1
+        line_of = {rgb: v.most_common(1)[0][0] for rgb, v in votes.items() if v}
+        info['line_of'] = line_of
+        for t in info['tags']:
+            line = line_of.get(t['rgb'])
+            for f in by_no.get(t['no'], []):
+                if f['line'] == line and 'onpipe' not in f:
+                    f['onpipe'] = dict(page=i, rgb=t['rgb'], seg=t['at']['seg'], t=t['at']['t'], pt=t['at']['pt'])
+    # the same fitting listed again on the next sheet (match line) -> place it there too
+    return fits
+
+
+STANDARD_FT_PER_IN = [10, 20, 30, 40, 50, 60, 80, 100, 200]
+
+
+def snap_scale(pt_per_ft):
+    """nearest standard engineering scale (1" = 40' -> 1.8 pt/ft)"""
+    return min((72.0 / s for s in STANDARD_FT_PER_IN), key=lambda v: abs(math.log(v / pt_per_ft)))
+
+
+def plan_scale(pages, fits):
+    """points per foot for the plan sheets: every sheet's measurements pooled, snapped to a
+    standard scale. Returns (pt per ft, ft per inch, number of measurements) or None."""
+    ratios = []
+    for i, info in pages.items():
+        if info:
+            ratios += sheet_ratios(info, fits, i)
+    if len(ratios) < 3:
+        return None
+    v = snap_scale(float(np.median(ratios)))
+    return v, round(72.0 / v), len(ratios)
+
+
+def sheet_scale(info, fits, page):
+    r = sheet_ratios(info, fits, page)
+    return float(np.median(r)) if len(r) >= 3 else None
+
+
+def sheet_ratios(info, fits, page):
+    """straight-line distance (pt) / station difference (ft) for pairs of located fittings on the
+    same pipe 60-400 ft apart. (Distance along the drawn network runs long where a pipe has a
+    break and the path detours, so it isn't used for the scale.)"""
+    from .callouts import station_ft
+    ratios = []
+    on = [f for f in fits if f.get('onpipe') and f['onpipe']['page'] == page and f.get('station')]
+    for f in on:
+        for g in on:
+            if g is f or tuple(g['onpipe']['rgb']) != tuple(f['onpipe']['rgb']):
+                continue
+            ds = abs(station_ft(g['station']) - station_ft(f['station']))
+            if 60 <= ds <= 400:
+                p, q = f['onpipe']['pt'], g['onpipe']['pt']
+                ratios.append(math.hypot(p[0] - q[0], p[1] - q[1]) / ds)
+    return ratios
+
+
+def _old_ratios(info, fits, page):
+    ratios = []
+    on = [f for f in fits if f.get('onpipe') and f['onpipe']['page'] == page and f.get('station')]
+    from .callouts import station_ft
+    for rgb in {f['onpipe']['rgb'] for f in on}:
+        net = info['nets'][rgb]
+        grp = [f for f in on if f['onpipe']['rgb'] == rgb]
+        for f in grp[:25]:
+            p = f['onpipe']
+            dist = net.dist_from(p['seg'], p['t'], 4000)
+            for g in grp:
+                if g is f:
+                    continue
+                ds = abs(station_ft(g['station']) - station_ft(f['station']))
+                if ds < 40:
+                    continue
+                q = g['onpipe']
+                a, b = net.segs[q['seg']]
+                L = net.seg_len(q['seg'])
+                d = min(dist.get(a, math.inf) + q['t'] * L, dist.get(b, math.inf) + (1 - q['t']) * L)
+                if d < math.inf:
+                    ratios.append(d / ds)
+    return ratios
+
+
+# ------------------------------------------------------------ restrained zones
+
+def _side_of_large(net, f, fits_on_net, big):
+    """which way along the pipe a reducer's large side lies: toward fittings of the large size"""
+    p = f['onpipe']
+    for side in ('a', 'b'):
+        dist = net.dist_from(p['seg'], p['t'], 1500, side=side)
+        near = []
+        for g in fits_on_net:
+            if g is f:
+                continue
+            q = g['onpipe']
+            a, b = net.segs[q['seg']]
+            d = min(dist.get(a, math.inf), dist.get(b, math.inf))
+            if d < math.inf:
+                near.append((d, g))
+        if near:
+            g = min(near, key=lambda x: x[0])[1]
+            if big in (g['size'], g.get('size2')):
+                return side
+            return 'b' if side == 'a' else 'a'
+    return None
+
+
+def zones(info, fits, page, pt_per_ft, sets, settings):
+    """Covered pipe pieces per colour: {rgb: [(x0, y0, x1, y1), ...]} in PDF space, plus the
+    located fittings [(id, rgb, point, label)]."""
+    from .calc import _legs
+    from .tables import lookup
+    cover = collections.defaultdict(list)
+    marks = []
+    on = [f for f in fits if f.get('include') and f.get('onpipe') and f['onpipe']['page'] == page]
+    for f in on:
+        p = f['onpipe']
+        net = info['nets'].get(tuple(p['rgb']))
+        if net is None:
+            continue
+        cfg = settings.get('lines', {}).get(f['line']) or {}
+        tset = sets.get(cfg.get('set'))
+        legs, _, _ = _legs(f)
+        both, sided = 0.0, {}
+        for size, kind, key, n in legs:
+            if kind in ('tee_run', 'reducer_small') and not (tset and tset['data'].get(kind)):
+                continue
+            L, _ = lookup(tset, kind, key)
+            if not L:
+                continue
+            if f['kind'] == 'reducer' and kind in ('reducer', 'reducer_small'):
+                sided[kind] = L
+            else:
+                both = max(both, L)
+        net_fits = [g for g in on if tuple(g['onpipe']['rgb']) == tuple(p['rgb'])]
+        if sided:
+            big = max(f['size'], f.get('size2') or f['size'], key=float)
+            side = _side_of_large(net, f, net_fits, big)
+            if side:
+                other = 'b' if side == 'a' else 'a'
+                for sd, kind in ((side, 'reducer'), (other, 'reducer_small')):
+                    if sided.get(kind):
+                        R = sided[kind] * pt_per_ft
+                        dist = net.dist_from(p['seg'], p['t'], R, side=sd)
+                        cover[tuple(p['rgb'])] += net.covered(p['seg'], p['t'], dist, R, side=sd)
+            else:
+                both = max(both, *sided.values())
+        if both:
+            R = both * pt_per_ft
+            dist = net.dist_from(p['seg'], p['t'], R)
+            cover[tuple(p['rgb'])] += net.covered(p['seg'], p['t'], dist, R)
+        marks.append((f['id'], tuple(p['rgb']), p['pt']))
+    out = {}
+    for rgb, pieces in cover.items():
+        net = info['nets'][rgb]
+        merged = collections.defaultdict(list)
+        for k, a, b in pieces:
+            merged[k].append((a, b))
+        lines = []
+        for k, iv in merged.items():
+            iv.sort()
+            cur = list(iv[0])
+            spans = []
+            for a, b in iv[1:]:
+                if a <= cur[1] + 1e-6:
+                    cur[1] = max(cur[1], b)
+                else:
+                    spans.append(cur)
+                    cur = [a, b]
+            spans.append(cur)
+            A, B = net.nodes[net.segs[k][0]], net.nodes[net.segs[k][1]]
+            for a, b in spans:
+                if b - a <= 1e-6:
+                    continue
+                lines.append((A[0] + a * (B[0] - A[0]), A[1] + a * (B[1] - A[1]),
+                              A[0] + b * (B[0] - A[0]), A[1] + b * (B[1] - A[1])))
+        out[rgb] = lines
+    return out, marks

@@ -6,7 +6,7 @@ import re
 import threading
 import traceback
 
-from . import callouts, calc, markup, ocr, report, schedules, tables, vocab
+from . import callouts, calc, markup, ocr, pipes, report, schedules, tables, vocab
 from .pdftext import PlanPDF
 
 DEFAULT_LEN = {'PVC': 20, 'DIP': 18, 'HDPE': 50}
@@ -83,6 +83,8 @@ class Session:
         self.ocr_hits = {}            # page -> tables found in drawn (linework) text
         self.ocr_read = {}            # (page, grid bbox) -> read grid
         self.ocr_missing = ''
+        self.pipe_pages = {}          # page -> pipe networks + tags (for drawing restrained lengths)
+        self.pipe_scale = None        # (pt per ft, ft per inch, measurements)
 
     # ------------------------------------------------------------ jobs
     def run_job(self, fn, *args):
@@ -288,6 +290,26 @@ class Session:
                 raw += found
         raw.sort(key=lambda f: (f['page'], f['bbox'][1] if f.get('bbox') else 0))
         self.fits = callouts.finalize(raw)
+        self._find_pipes()
+
+    def _find_pipes(self):
+        """Locate the schedule fittings on the colour-coded pipes (for the marked-up plans)."""
+        pages = sorted({f['page'] for f in self.fits if f.get('source') == 'schedule'})
+        for n, i in enumerate(pages):
+            if i in self.pipe_pages:
+                continue
+            self.progress(n, len(pages), f"Finding the fittings on the drawn pipes: page {i + 1}")
+            try:
+                self.pipe_pages[i] = pipes.analyze_page(self.plan.doc, i)
+            except Cancelled:
+                raise
+            except Exception:
+                traceback.print_exc()
+                self.pipe_pages[i] = None
+        for f in self.fits:
+            f.pop('onpipe', None)
+        pipes.place(self.fits, self.pipe_pages, None)
+        self.pipe_scale = pipes.plan_scale(self.pipe_pages, self.fits)
         self.job.msg = 'Counting restraints'
         self._default_settings()
         self.recompute()
@@ -411,6 +433,9 @@ class Session:
                 self.settings['method'] = d['method']
             if 'net_overlaps' in d:
                 self.settings['net_overlaps'] = bool(d['net_overlaps'])
+            if 'plan_ft_per_in' in d:
+                v = d['plan_ft_per_in']
+                self.settings['plan_ft_per_in'] = float(v) if v not in (None, '', 'auto') else None
             for line, cfg in (d.get('lines') or {}).items():
                 cur = self.settings['lines'].setdefault(line, {})
                 if 'set' in cfg:
@@ -446,10 +471,22 @@ class Session:
             lines.append(t)
         return dict(lines=lines, color=markup.ORANGE if warn else markup.GREEN, ok=not warn, sources=srcs)
 
+    def pipe_info(self):
+        manual = self.settings.get('plan_ft_per_in')
+        if manual:
+            ppf, fpi, auto = 72.0 / manual, manual, False
+        elif self.pipe_scale:
+            ppf, fpi, auto = self.pipe_scale[0], self.pipe_scale[1], True
+        else:
+            return dict(pages=self.pipe_pages, pt_per_ft=None, placed=0, counted=0)
+        counted = [f for f in self.fits if f.get('include') and f.get('source') == 'schedule']
+        return dict(pages=self.pipe_pages, pt_per_ft=ppf, ft_per_in=round(fpi), auto=auto,
+                    placed=sum(1 for f in counted if f.get('onpipe')), counted=len(counted))
+
     def markup_pdf(self):
         with self.lock:
             return markup.build(self.plan.path, self.name, self.result, self.sets, self.settings, self.tables,
-                                self.fits, self.sheets, self.table_info())
+                                self.fits, self.sheets, self.table_info(), self.pipe_info())
 
     # ------------------------------------------------------------ output
     def state(self):
@@ -460,6 +497,7 @@ class Session:
                 table_pages=fmt_pages(self.table_pages), scan_pages=fmt_pages(self.scan_pages),
                 linework_pages=fmt_pages(self.linework_pages), ocr_missing=self.ocr_missing,
                 ocr_log=list(dict.fromkeys(ocr.LOG))[-5:],
+                pipe=dict((k, v) for k, v in self.pipe_info().items() if k != 'pages') if P else None,
                 ocr_pages=fmt_pages([i for i, h in self.ocr_hits.items() if h]),
                 tables=[dict(id=t['id'], page=t['page'] + 1, sheet=t.get('sheet', ''), title=t['title'],
                              material=t['material'],
