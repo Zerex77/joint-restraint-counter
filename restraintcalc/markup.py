@@ -227,7 +227,7 @@ def add_sheet_box(writer, page, geom, u, v, rows, size=9.0):
         ops.append(f"q 0 0 0 rg BT /Helv {size:.2f} Tf 22 {y:.2f} Td ({_esc(_latin(t))}) Tj ET Q")
     y -= keyh
     hl = HILITE
-    ops.append(f"q {hl[0]} {hl[1]} {hl[2]} RG 8 w 1 J 12 {y + 3:.2f} m 40 {y + 3:.2f} l S Q")
+    ops.append(f"q {hl[0]} {hl[1]} {hl[2]} RG 6 w 1 J 12 {y + 3:.2f} m 40 {y + 3:.2f} l S Q")
     ops.append(f"q 0 0 0 rg BT /Helv {size - 1:.2f} Tf 46 {y:.2f} Td (restrained pipe) Tj ET Q")
     ops.append(f"q {TICK[0]} {TICK[1]} {TICK[2]} RG 2 w 126 {y - 3:.2f} m 126 {y + 9:.2f} l S Q")
     ops.append(f"q 0 0 0 rg BT /Helv {size - 1:.2f} Tf 132 {y:.2f} Td (restraint ends) Tj ET Q")
@@ -418,8 +418,13 @@ def _schedule_column(writer, page, geom, sch, row_fits, detail, taken):
         texts.append((' + '.join(parts), st, '\n'.join(notes)))
     w = max([len(t) * size * 0.55 + 10 for t, _, _ in texts] + [len('RESTRAINT') * size * 0.62 + 12])
     u = x1 + 2
-    if u + w > geom.dw - 4 or any(_hit((u, rows[0][1], u + w, rows[-1][3]), t) for t in taken):
+    col = lambda uu: (uu, sch['hdr'][1], uu + w, rows[-1][3])
+    mine = (x0 - 3, sch['hdr'][1] - 25, x1 + 3, rows[-1][3] + 3)
+    others = [t for t in taken if not (t[0] >= mine[0] and t[2] <= mine[2] and t[1] >= mine[1] and t[3] <= mine[3])]
+    if u + w > geom.dw - 4 or any(_hit(col(u), t) for t in others):
         u = x0 - w - 2
+        if u < 4 or any(_hit(col(u), t) for t in others):
+            u = x1 + 2                               # both sides crowded: right side, over the drawing
     hb = sch['hdr']
     add_cell(writer, page, geom, (u, hb[1], u + w, hb[3]), 'RESTRAINT', (0.16, 0.16, 0.16), (1, 1, 1),
              size, 'Joint restraint - schedule column',
@@ -634,7 +639,7 @@ def build(plan_path, project, result, sets, settings, tables, fits, sheets, tabl
             cover, marks, ends, runs = P.zones(info, fits, i, pipe_info['pt_per_ft'], sets, settings)
             page = writer.pages[nsum + i]
             band = [sg for segs in cover.values() for sg in segs]
-            add_ink(writer, page, band, HILITE, 11.0, 0.55, 'Joint restraint - restrained pipe',
+            add_ink(writer, page, band, HILITE, 6.5, 0.6, 'Joint restraint - restrained pipe',
                     f'Restrained pipe: restrain every pipe joint inside the highlighted length '
                     f'(lengths from the restraint table, drawn at 1" = {pipe_info["ft_per_in"]}\').')
             ticks = []
@@ -673,6 +678,10 @@ def build(plan_path, project, result, sets, settings, tables, fits, sheets, tabl
         if f.get('sched'):
             sc = scheds.setdefault((f['page'], f['sched']['key']), dict(sch=f['sched'], rows={}))
             sc['rows'].setdefault(tuple(round(v, 1) for v in f['bbox']), []).append(f)
+    for (pg, key), sc in scheds.items():           # whole schedules (title row to last row) are taken
+        r = sc['sch']['rows'] + [sc['sch']['hdr']]
+        taken.setdefault(pg, []).append((min(x[0] for x in r) - 2, min(x[1] for x in r) - 24,
+                                         max(x[2] for x in r) + 2, max(x[3] for x in r) + 2))
     for (pg, key), sc in sorted(scheds.items()):
         page = writer.pages[nsum + pg]
         _schedule_column(writer, page, PageGeom(page), sc['sch'], sc['rows'], detail, taken.setdefault(pg, []))

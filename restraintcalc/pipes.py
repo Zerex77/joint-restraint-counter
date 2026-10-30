@@ -107,6 +107,7 @@ class Network:
         self.nodes = []                    # (x, y)
         self.adj = collections.defaultdict(list)     # node -> [(node, length, seg index or -1)]
         self.segs = []                     # (node a, node b)
+        self.blocks = []                   # fitting symbols drawn at pipe weight: (cx, cy)
         grid = {}
 
         def node(p):
@@ -119,46 +120,113 @@ class Network:
             self.nodes.append(p)
             grid[key] = len(self.nodes) - 1
             return grid[key]
+        raw = []
         for p in polys:
             for a, b in zip(p, p[1:]):
                 L = math.hypot(b[0] - a[0], b[1] - a[1])
                 if L < 0.3:
                     continue
                 na, nb = node(a), node(b)
-                if na == nb:
-                    continue
-                k = len(self.segs)
-                self.segs.append((na, nb))
-                self.adj[na].append((nb, L, k))
-                self.adj[nb].append((na, L, k))
+                if na != nb:
+                    raw.append((na, nb, L))
+        drop = self._find_blocks(raw)
+        for idx, (na, nb, L) in enumerate(raw):
+            if idx in drop:
+                continue
+            k = len(self.segs)
+            self.segs.append((na, nb))
+            self.adj[na].append((nb, L, k))
+            self.adj[nb].append((na, L, k))
+        self._join_blocks()
         self._tee_in()
-        # bridge linetype gaps: loose ends close to another node
+        # bridge linetype gaps: a loose end joins the next piece of pipe straight ahead of it.
+        # The piece has to run the same way and sit on the same line, so the gap's letters
+        # (an F's upright, an M's legs) are never mistaken for the pipe carrying on.
         ends = [n for n, v in self.adj.items() if len(v) == 1]
         P = np.array(self.nodes) if self.nodes else np.zeros((0, 2))
         for n in ends:
             if not len(P):
                 break
-            dd = np.hypot(P[:, 0] - P[n, 0], P[:, 1] - P[n, 1])
-            near = [int(m) for m in np.nonzero(dd <= GAP)[0] if m != n]
-            # prefer another loose end lying ahead of this one
             real = [x for x in self.adj[n] if x[2] >= 0]
             if not real:
                 continue
             nb = real[0][0]
             vx, vy = P[n, 0] - P[nb, 0], P[n, 1] - P[nb, 1]
             vl = math.hypot(vx, vy) or 1
+            vx, vy = vx / vl, vy / vl
+            dd = np.hypot(P[:, 0] - P[n, 0], P[:, 1] - P[n, 1])
             best = None
-            for m in near:
-                if any(x[0] == m for x in self.adj[n]):
+            for m in (int(i) for i in np.nonzero(dd <= GAP)[0]):
+                if m == n or any(x[0] == m for x in self.adj[n]):
                     continue
                 wx, wy = P[m, 0] - P[n, 0], P[m, 1] - P[n, 1]
-                wl = math.hypot(wx, wy) or 1
-                cos = (vx * wx + vy * wy) / (vl * wl)
-                if cos > (0.8 if dd[m] < 12 else 0.93) and (best is None or dd[m] < best[0]):
+                along = wx * vx + wy * vy
+                side = abs(-wx * vy + wy * vx)
+                if along <= 0.3 or side > 2.5 + 0.08 * along:
+                    continue
+                mreal = [x for x in self.adj[m] if x[2] >= 0]
+                if len(mreal) != 1:
+                    continue          # join loose end to loose end only
+                ox, oy = P[mreal[0][0], 0] - P[m, 0], P[mreal[0][0], 1] - P[m, 1]
+                ol = math.hypot(ox, oy) or 1
+                if (ox * vx + oy * vy) / ol < 0.85:
+                    continue          # the next piece must carry on the same way
+                if best is None or dd[m] < best[0]:
                     best = (dd[m], m)
             if best:
                 self.adj[n].append((best[1], best[0], -1))
                 self.adj[best[1]].append((n, best[0], -1))
+
+    def _find_blocks(self, raw, short=16.0, size=28.0):
+        """Fitting symbols (valve, reducer, tee blocks) drawn at pipe weight: small closed shapes
+        made of short segments. Returns the raw segment indexes to leave out of the pipe."""
+        par = {}
+
+        def f(x):
+            while par.setdefault(x, x) != x:
+                par[x] = par[par[x]]
+                x = par[x]
+            return x
+        shorts = [i for i, (a, b, L) in enumerate(raw) if L < short]
+        for i in shorts:
+            a, b, _ = raw[i]
+            par[f(a)] = f(b)
+        comp = collections.defaultdict(list)
+        for i in shorts:
+            comp[f(raw[i][0])].append(i)
+        drop = set()
+        for c, idx in comp.items():
+            nodes = {raw[i][0] for i in idx} | {raw[i][1] for i in idx}
+            if len(idx) < len(nodes) or len(idx) < 3:
+                continue                      # no loop: a curve or a short straight piece of pipe
+            xs = [self.nodes[n][0] for n in nodes]
+            ys = [self.nodes[n][1] for n in nodes]
+            if math.hypot(max(xs) - min(xs), max(ys) - min(ys)) > size:
+                continue
+            drop.update(idx)
+            self.blocks.append(((max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2))
+        return drop
+
+    def _join_blocks(self, reach=16.0):
+        """pipe ends that stopped at a fitting symbol (now removed) meet at a node in its centre,
+        whatever the angle (a bend), and three or four ends meet there for a tee or cross"""
+        if not self.blocks:
+            return
+        ends = [n for n, v in self.adj.items() if len(v) == 1]
+        E = np.array([self.nodes[n] for n in ends]) if ends else np.zeros((0, 2))
+        for cx, cy in self.blocks:
+            if not len(E):
+                break
+            dd = np.hypot(E[:, 0] - cx, E[:, 1] - cy)
+            near = [ends[int(i)] for i in np.nonzero(dd <= reach)[0] if len(self.adj[ends[int(i)]]) == 1]
+            if len(near) < 2:
+                continue
+            self.nodes.append((cx, cy))
+            c = len(self.nodes) - 1
+            for n in near:
+                w = math.hypot(self.nodes[n][0] - cx, self.nodes[n][1] - cy)
+                self.adj[n].append((c, w, -1))
+                self.adj[c].append((n, w, -1))
 
     def _split(self, k, t):
         """put a node partway along segment k; returns the node"""
@@ -213,10 +281,36 @@ class Network:
                 S[k] = (self.nodes[a][0], self.nodes[a][1], self.nodes[b][0], self.nodes[b][1])
                 break
 
-    def snap(self, p, reach):
-        """closest point on the network: (distance, seg index, t, point)"""
+    def _components(self):
+        """length of the connected piece each node belongs to"""
+        if getattr(self, '_comp', None) is not None:
+            return self._comp
+        comp, size = {}, collections.Counter()
+        cid = 0
+        for n in list(self.adj):
+            if n in comp:
+                continue
+            st = [n]
+            while st:
+                x = st.pop()
+                if x in comp:
+                    continue
+                comp[x] = cid
+                st += [m for m, w, k in self.adj[x] if m not in comp]
+            cid += 1
+        for k, (a, b) in enumerate(self.segs):
+            size[comp.get(a)] += self.seg_len(k)
+        self._comp = (comp, size)
+        return self._comp
+
+    def snap(self, p, reach, min_piece=60.0):
+        """closest point on real pipe (pieces of the network at least min_piece long):
+        (distance, seg index, t, point)"""
+        comp, size = self._components()
         best = None
         for k, (a, b) in enumerate(self.segs):
+            if size[comp.get(a)] < min_piece:
+                continue
             A, B = self.nodes[a], self.nodes[b]
             dx, dy = B[0] - A[0], B[1] - A[1]
             L2 = dx * dx + dy * dy
@@ -275,8 +369,8 @@ class Network:
                         turned[(m, n)] = True
                     elif d + w > 14:
                         continue
-                elif cos < cos_lim:
-                    continue
+                elif cos < cos_lim and len(self.adj[n]) > 2:
+                    continue          # at a junction keep to the pipe we're on
                 if branch and turned.get((n, prev)):
                     turned[(m, n)] = True
                 if kk >= 0 and d < limit:
@@ -603,6 +697,161 @@ def _side_of_large(net, f, fits_on_net, big):
     return None
 
 
+def _both_length(f, sets, settings):
+    """restrained length each way along the main for a fitting (bends, valves, plugs, tee run)"""
+    from .calc import _legs
+    from .tables import lookup
+    cfg = settings.get('lines', {}).get(f['line']) or {}
+    tset = sets.get(cfg.get('set'))
+    best = 0.0
+    for size, kind, key, n in _legs(f)[0]:
+        if kind in ('tee_run', 'reducer_small') and not (tset and tset['data'].get(kind)):
+            continue
+        if kind == 'tee' and f['kind'] in ('tee', 'cross'):
+            continue
+        L, _ = lookup(tset, kind, key)
+        if L:
+            best = max(best, L)
+    return best
+
+
+def _station_dir(net, g, anchors):
+    """which end of g's segment ('a' or 'b') leads to higher stations, from another placed fitting"""
+    from .callouts import station_ft
+    sg = station_ft(g['station'])
+    p = g['onpipe']
+    for side in ('a', 'b'):
+        dist = net.dist_from(p['seg'], p['t'], 3000, side=side)
+        best = None
+        for h in anchors:
+            if h is g:
+                continue
+            sh = station_ft(h['station'])
+            if abs(sh - sg) < 25:
+                continue
+            q = h['onpipe']
+            a, b = net.segs[q['seg']]
+            d = min(dist.get(a, math.inf), dist.get(b, math.inf))
+            if d < math.inf and (best is None or d < best[0]):
+                best = (d, sh)
+        if best:
+            up = best[1] > sg
+            return side if up else ('b' if side == 'a' else 'a')
+    return None
+
+
+def _seg_dir(net, k, side):
+    a, b = net.segs[k]
+    A, B = net.nodes[a], net.nodes[b]
+    vx, vy = (B[0] - A[0], B[1] - A[1]) if side == 'b' else (A[0] - B[0], A[1] - B[1])
+    L = math.hypot(vx, vy) or 1.0
+    return vx / L, vy / L
+
+
+def station_directions(info, fits, page):
+    """For each placed fitting on the sheet's mains, which way stations increase (as a unit vector).
+    Fittings with no second fitting on their own line borrow it from a parallel line nearby."""
+    from .callouts import station_ft
+    ref = []                      # (point, up vector)
+    out = {}
+    per_line = collections.defaultdict(list)
+    for g in fits:
+        p = g.get('onpipe')
+        if p and p['page'] == page and not p.get('branch') and station_ft(g.get('station')) is not None:
+            per_line[tuple(p['rgb'])].append(g)
+    for rgb, anchors in per_line.items():
+        net = info['nets'].get(rgb)
+        if net is None:
+            continue
+        for g in anchors:
+            side = _station_dir(net, g, anchors)
+            if side:
+                out[id(g)] = side
+                ref.append((g['onpipe']['pt'], _seg_dir(net, g['onpipe']['seg'], side)))
+    for rgb, anchors in per_line.items():
+        net = info['nets'].get(rgb)
+        if net is None:
+            continue
+        for g in anchors:
+            if id(g) in out or not ref:
+                continue
+            pt = g['onpipe']['pt']
+            near = min(ref, key=lambda r: math.hypot(r[0][0] - pt[0], r[0][1] - pt[1]))
+            if math.hypot(near[0][0] - pt[0], near[0][1] - pt[1]) > 400:
+                continue
+            da = _seg_dir(net, g['onpipe']['seg'], 'b')
+            dot = da[0] * near[1][0] + da[1] * near[1][1]
+            if abs(dot) > 0.5:
+                out[id(g)] = 'b' if dot > 0 else 'a'
+    return out
+
+
+def by_station(info, fits, page, pt_per_ft, sets, settings):
+    """Restrained lengths placed by station: for every counted fitting not placed on this sheet
+    whose stations [s - L, s + L] reach this sheet's pipe, walk from the nearest placed fitting on
+    the same line (stations known) and shade the pipe between those stations."""
+    from .callouts import station_ft
+    out = collections.defaultdict(list)
+    dirs_all = None
+    for rgb, net in info['nets'].items():
+        line = info.get('line_of', {}).get(rgb)
+        if not line:
+            continue
+        anchors = [g for g in fits if g.get('onpipe') and g['onpipe']['page'] == page
+                   and tuple(g['onpipe']['rgb']) == rgb and not g['onpipe'].get('branch')
+                   and station_ft(g.get('station')) is not None]
+        if len(anchors) < 1:
+            continue
+        sts = [station_ft(g['station']) for g in anchors]
+        lo_sheet, hi_sheet = min(sts) - 400, max(sts) + 400
+        if dirs_all is None:
+            dirs_all = station_directions(info, fits, page)
+        dirs = dirs_all
+        for f in fits:
+            if not f.get('include') or f['line'] != line or not f.get('size'):
+                continue
+            if f.get('onpipe') and f['onpipe']['page'] == page:
+                continue
+            if f.get('onpipe', {}).get('branch'):
+                continue
+            s = station_ft(f.get('station'))
+            if s is None:
+                continue
+            L = _both_length(f, sets, settings)
+            if not L or s + L < lo_sheet or s - L > hi_sheet:
+                continue
+            g = min(anchors, key=lambda a: abs(station_ft(a['station']) - s))
+            sg = station_ft(g['station'])
+            if abs(sg - s) > 1500:
+                continue
+            up = dirs.get(id(g))
+            if up is None:
+                continue
+            dn = 'b' if up == 'a' else 'a'
+            p = g['onpipe']
+            lo, hi = s - L, s + L
+            for side, sign in ((up, 1), (dn, -1)):
+                if (sign > 0 and hi <= sg) or (sign < 0 and lo >= sg):
+                    continue
+                reach = (max(abs(hi - sg), abs(lo - sg)) + 5) * pt_per_ft
+                dist = net.dist_from(p['seg'], p['t'], reach, side=side)
+                used = net.last_used
+                for k in used:
+                    a, b = net.segs[k]
+                    if k == p['seg']:
+                        continue
+                    da, db = dist.get(a), dist.get(b)
+                    if da is None or db is None:
+                        continue
+                    xa, xb = sg + sign * da / pt_per_ft, sg + sign * db / pt_per_ft
+                    lo_x, hi_x = max(lo, min(xa, xb)), min(hi, max(xa, xb))
+                    if hi_x <= lo_x or xa == xb:
+                        continue
+                    ta, tb = (lo_x - xa) / (xb - xa), (hi_x - xa) / (xb - xa)
+                    out[rgb].append((k, max(0.0, min(ta, tb)), min(1.0, max(ta, tb))))
+    return out
+
+
 def zones(info, fits, page, pt_per_ft, sets, settings):
     """Covered pipe pieces per colour: {rgb: [(x0, y0, x1, y1), ...]} in PDF space, plus the
     located fittings [(id, rgb, point, label)]."""
@@ -661,6 +910,10 @@ def zones(info, fits, page, pt_per_ft, sets, settings):
             dist = net.dist_from(p['seg'], p['t'], R)
             cover[tuple(p['rgb'])] += net.covered(p['seg'], p['t'], dist, R)
         marks.append((f['id'], tuple(p['rgb']), p['pt']))
+    # fittings whose restrained length reaches this sheet from elsewhere (across a match line), or
+    # that couldn't be placed from their tag: walk along the pipe by station from a placed fitting
+    for rgb, segs in by_station(info, fits, page, pt_per_ft, sets, settings).items():
+        cover[rgb] += segs
     out, ends, runs = {}, {}, {}
     for rgb, pieces in cover.items():
         net = info['nets'][rgb]
