@@ -369,14 +369,20 @@ class PlanPDF:
     def size(self, i):
         """displayed (rotated) page size in points"""
         with PDFIUM_LOCK:
-            w, h = self.doc[i].get_size()
+            pg = self.doc[i]
+            w, h = pg.get_size()
+            pg.close()
         return float(w), float(h)
 
     def words(self, i):
         with self._lock:
             if i not in self._words:
                 with PDFIUM_LOCK:
-                    self._words[i] = pdfium_words(self.doc[i], self._nobj, i)
+                    pg = self.doc[i]
+                    try:
+                        self._words[i] = pdfium_words(pg, self._nobj, i)
+                    finally:
+                        pg.close()
             return self._words[i]
 
     def page_text_upper(self, i):
@@ -395,7 +401,10 @@ class PlanPDF:
         with PDFIUM_LOCK:
             pg = self.doc[i]
             scale = dpi / 72.0
-            img = pg.render(scale=scale).to_pil()
+            bm = pg.render(scale=scale)
+            img = bm.to_pil().copy()
+            bm.close()
+            pg.close()
         if box:
             from PIL import ImageDraw
             img = img.convert('RGB')

@@ -176,8 +176,14 @@ async function api(path,body){
 }
 async function waitJob(){
   const box=$('busy'), t0=Date.now();
+  let fails=0;
   for(;;){
-    const j=await (await fetch('/api/job')).json();
+    let j;
+    try { j=await (await fetch('/api/job')).json(); fails=0; }
+    catch(e){
+      if(++fails>=8){ box.classList.add('hide'); err('The app stopped responding. Look at the black console window for an error message, then close it and start JointRestraintCounter.exe again. Opening the same PDF again is faster: sheets already read are remembered.'); return {running:false} }
+      await new Promise(r=>setTimeout(r,1000)); continue;
+    }
     if(!j.running){ box.classList.add('hide'); $('bar').style.width='0'; if(j.error)err(j.error); return j }
     box.classList.remove('hide');
     const pct=Math.max(3,Math.round(j.frac*100));
@@ -292,7 +298,8 @@ function fitLabel(k){return (S.fit_kinds.find(x=>x[0]==k)||[k,k])[1]}
 function renderFits(){
   const n={all:S.fits.length,on:S.fits.filter(f=>f.include).length,off:S.fits.filter(f=>!f.include).length,flag:S.fits.filter(f=>hard(f).length).length};
   $('ftabs').innerHTML=[['all','All'],['on','Counted'],['off','Not counted'],['flag','Flagged']].map(([k,l])=>`<button class="${ftab==k?'on':''}" onclick="ftab='${k}';renderFits()">${l} (${n[k]})</button>`).join('');
-  $('lwnote').innerHTML=(S.ocr_missing?`<div class="src-bad">The text-reading (OCR) engine wasn't found, so tables and schedules drawn as CAD linework can't be read. Use the released JointRestraintCounter.exe, which includes it.</div>`:'')+
+  $('lwnote').innerHTML=(S.ocr_missing?`<div class="src-bad">${esc(S.ocr_missing)} Tables and schedules drawn as CAD linework can't be read until this is fixed.</div>`:'')+
+    ((S.ocr_log||[]).length?`<div class="note">${S.ocr_log.map(esc).join('<br>')}</div>`:'')+
     (S.ocr_pages?`<div class="src-ok">Tables drawn as CAD linework were read with OCR on PDF pages ${esc(S.ocr_pages)}. Fittings from structure schedules are listed here with the schedule number; check any orange flags.</div>`:'')+
     (S.linework_pages&&!S.ocr_pages?`<div class="note">Pages ${esc(S.linework_pages)} have almost no readable text (CAD text plotted as lines), so callouts there can't be read. Add those fittings by hand, or re-plot the PDF with text as text.</div>`:'');
   const lineOpts=v=>S.line_types.map(l=>`<option ${l==v?'selected':''}>${esc(l)}</option>`).join('');

@@ -43,10 +43,26 @@ def _tess_paths():
 
 
 TESS = _tess_paths()
+LOG = []           # problems worth showing on the page
 
 
 def available():
     return bool(TESS)
+
+
+def self_test():
+    """Run the OCR engine once on a tiny image. Returns '' if it works, else what went wrong."""
+    if not TESS:
+        return 'The OCR engine (Tesseract) was not found.'
+    img = np.full((60, 220), 255, np.uint8)
+    cv2.putText(img, '45 BEND', (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 1.1, 0, 2)
+    try:
+        out = ' '.join(r['text'] for r in tsv(img, 7))
+    except Exception as e:
+        return f'The OCR engine could not start ({e}). Antivirus or IT policy may be blocking it.'
+    if 'BEND' not in out.upper() and '45' not in out:
+        return 'The OCR engine ran but returned nothing. ' + (LOG[-1] if LOG else '')
+    return ''
 
 
 def _env():
@@ -65,7 +81,17 @@ def tsv(img, psm, wl=None):
     if wl:
         args += ['-c', 'tessedit_char_whitelist=' + wl]
     flags = 0x08000000 if os.name == 'nt' else 0          # CREATE_NO_WINDOW
-    p = subprocess.run(args + ['tsv'], input=buf.tobytes(), capture_output=True, env=_env(), creationflags=flags)
+    try:
+        p = subprocess.run(args + ['tsv'], input=buf.tobytes(), capture_output=True, env=_env(),
+                           creationflags=flags, timeout=90)
+    except subprocess.TimeoutExpired:
+        LOG.append('OCR timed out on one table (skipped)')
+        return []
+    except OSError as e:
+        LOG.append(f'OCR engine could not run: {e}')
+        raise
+    if p.returncode != 0 and not p.stdout:
+        LOG.append('OCR engine error: ' + p.stderr.decode('utf-8', 'replace')[-300:])
     rows = csv.DictReader(io.StringIO(p.stdout.decode('utf-8', 'replace')), delimiter='\t', quoting=csv.QUOTE_NONE)
     return [r for r in rows if (r.get('text') or '').strip()]
 
@@ -73,22 +99,31 @@ def tsv(img, psm, wl=None):
 # ------------------------------------------------------------ images
 
 def render(doc, pg, dpi, box=None):
-    """grayscale image of a page (or a box x0,y0,x1,y1 in displayed points)"""
+    """grayscale image of a page (or a box x0,y0,x1,y1 in displayed points).
+    PDFium isn't thread-safe: the page and bitmap are opened, copied out and closed
+    while holding the lock, so no PDFium cleanup ever runs on another thread."""
     with PDFIUM_LOCK:
         page = doc[pg]
-        W, H = page.get_size()
-        rot = page.get_rotation() % 360
-        if box is None or rot:
-            img = np.array(page.render(scale=dpi / 72, grayscale=True).to_pil().convert('L'))
-            if box is not None:
-                s = dpi / 72
-                x0, y0, x1, y1 = box
-                img = img[max(0, int(y0 * s)):int(y1 * s), max(0, int(x0 * s)):int(x1 * s)]
-            return img
-        x0, y0, x1, y1 = box
-        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
-        return np.array(page.render(scale=dpi / 72, grayscale=True,
-                                    crop=(x0, H - y1, W - x1, y0)).to_pil().convert('L'))
+        bm = None
+        try:
+            W, H = page.get_size()
+            rot = page.get_rotation() % 360
+            if box is None or rot:
+                bm = page.render(scale=dpi / 72, grayscale=True)
+                img = np.array(bm.to_pil().convert('L'), copy=True)
+                if box is not None:
+                    s = dpi / 72
+                    x0, y0, x1, y1 = box
+                    img = img[max(0, int(y0 * s)):int(y1 * s), max(0, int(x0 * s)):int(x1 * s)].copy()
+                return img
+            x0, y0, x1, y1 = box
+            x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+            bm = page.render(scale=dpi / 72, grayscale=True, crop=(x0, H - y1, W - x1, y0))
+            return np.array(bm.to_pil().convert('L'), copy=True)
+        finally:
+            if bm is not None:
+                bm.close()
+            page.close()
 
 
 def _cluster(idx, gap=3):

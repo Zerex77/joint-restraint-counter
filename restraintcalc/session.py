@@ -82,7 +82,7 @@ class Session:
         self.linework_pages = []
         self.ocr_hits = {}            # page -> tables found in drawn (linework) text
         self.ocr_read = {}            # (page, grid bbox) -> read grid
-        self.ocr_missing = False
+        self.ocr_missing = ''
 
     # ------------------------------------------------------------ jobs
     def run_job(self, fn, *args):
@@ -178,8 +178,13 @@ class Session:
         pages = [i for i in pages if i not in self.ocr_hits]
         if not pages:
             return
-        if not ocr.available():
-            self.ocr_missing = True
+        if not getattr(self, '_ocr_checked', False):
+            self._ocr_checked = True
+            self.job.msg = 'Checking the OCR engine'
+            problem = ocr.self_test()
+            if problem:
+                self.ocr_missing = problem
+                print('OCR:', problem)
         from concurrent.futures import ThreadPoolExecutor
         done = [0]
 
@@ -187,16 +192,20 @@ class Session:
             if self.job.cancel:
                 return i, []
             try:
-                keep = ocr.scan_page(self.plan.doc, i, self.plan.words(i))
-            except Exception:
+                words = self.plan.words(i)
+                keep = ocr.scan_page(self.plan.doc, i, words) if (not self.ocr_missing or len(words) > 40) else []
+            except Cancelled:
+                raise
+            except Exception as e:
                 traceback.print_exc()
+                ocr.LOG.append(f'Sheet {i + 1}: {e}')
                 keep = []
             # restraint tables with real text are read by the text table reader
             keep = [h for h in keep if not (h['kind'] == 'restraint' and h.get('text'))]
             done[0] += 1
             self.progress(done[0], len(pages) + 1, f"Looking for tables drawn as linework: {done[0]} of {len(pages)} sheets")
             return i, keep
-        workers = max(2, min(6, (os.cpu_count() or 4)))
+        workers = max(2, min(4, (os.cpu_count() or 4)))
         with ThreadPoolExecutor(workers) as ex:
             for i, keep in ex.map(one, pages):
                 self.ocr_hits[i] = keep
@@ -450,6 +459,7 @@ class Session:
                 file=self.name, npages=P.npages if P else 0,
                 table_pages=fmt_pages(self.table_pages), scan_pages=fmt_pages(self.scan_pages),
                 linework_pages=fmt_pages(self.linework_pages), ocr_missing=self.ocr_missing,
+                ocr_log=list(dict.fromkeys(ocr.LOG))[-5:],
                 ocr_pages=fmt_pages([i for i, h in self.ocr_hits.items() if h]),
                 tables=[dict(id=t['id'], page=t['page'] + 1, sheet=t.get('sheet', ''), title=t['title'],
                              material=t['material'],
