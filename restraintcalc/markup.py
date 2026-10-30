@@ -10,6 +10,7 @@ so they show in Bluebeam's Markups List and can be moved, edited, hidden or dele
 Positions from pdfplumber are page-as-displayed (top-left origin, rotation applied); they're
 converted back to PDF space here.
 """
+import collections
 import datetime
 import io
 
@@ -150,6 +151,128 @@ def add_dot(writer, page, pt, color, label, contents):
     _attach(writer, page, a)
 
 
+HILITE = (1.0, 0.86, 0.0)      # restrained pipe: yellow highlighter
+TICK = (0.80, 0.0, 0.0)        # where restraint ends
+CELL_ON = (1.0, 0.97, 0.78)
+CELL_CHECK = (1.0, 0.86, 0.66)
+CELL_OFF = (1.0, 1.0, 1.0)
+
+
+def add_fitting_dot(writer, page, pt, color, contents):
+    """small dot with a dark rim at a fitting on the pipe (PDF user space)"""
+    x, y = pt
+    r = 2.6
+    ap = DecodedStreamObject()
+    k = 0.5523 * r
+    c = r + 0.6
+    circle = (f"{c + r:.2f} {c:.2f} m {c + r:.2f} {c + k:.2f} {c + k:.2f} {c + r:.2f} {c:.2f} {c + r:.2f} c "
+              f"{c - k:.2f} {c + r:.2f} {c - r:.2f} {c + k:.2f} {c - r:.2f} {c:.2f} c "
+              f"{c - r:.2f} {c - k:.2f} {c - k:.2f} {c - r:.2f} {c:.2f} {c - r:.2f} c "
+              f"{c + k:.2f} {c - r:.2f} {c + r:.2f} {c - k:.2f} {c + r:.2f} {c:.2f} c")
+    ap.set_data(f"q {color[0]:.3f} {color[1]:.3f} {color[2]:.3f} rg 0.15 0.15 0.15 RG 0.9 w {circle} b Q".encode('latin-1'))
+    ap.update({NameObject('/Type'): NameObject('/XObject'), NameObject('/Subtype'): NameObject('/Form'),
+               NameObject('/BBox'): ArrayObject([FloatObject(0), FloatObject(0), FloatObject(2 * c), FloatObject(2 * c)])})
+    a = DictionaryObject({
+        NameObject('/Type'): NameObject('/Annot'), NameObject('/Subtype'): NameObject('/Circle'),
+        NameObject('/Rect'): ArrayObject([FloatObject(x - c), FloatObject(y - c), FloatObject(x + c), FloatObject(y + c)]),
+        NameObject('/C'): _rgb((0.15, 0.15, 0.15)), NameObject('/IC'): _rgb(color), NameObject('/F'): NumberObject(4),
+        NameObject('/T'): TextStringObject(AUTHOR), NameObject('/Subj'): TextStringObject('Joint restraint - fitting'),
+        NameObject('/Contents'): TextStringObject(contents),
+        NameObject('/AP'): DictionaryObject({NameObject('/N'): writer._add_object(ap)})})
+    _attach(writer, page, a)
+
+
+def add_cell(writer, page, geom, box, text, fill, ink, size, subject, contents, bold=False):
+    """one cell of the RESTRAINT column (displayed coordinates)"""
+    u0, v0, u1, v1 = box
+    w, h = u1 - u0, v1 - v0
+    t = _latin(text)
+    y = (h - size * 0.72) / 2
+    tw = len(t) * size * 0.55
+    x = max(2.0, (w - tw) / 2)
+    txt = f"BT /Helv {size:.2f} Tf {x:.2f} {y:.2f} Td ({_esc(t)}) Tj ET"
+    if bold:
+        txt += f" BT /Helv {size:.2f} Tf {x + 0.25:.2f} {y:.2f} Td ({_esc(t)}) Tj ET"
+    content = (f"q {fill[0]} {fill[1]} {fill[2]} rg 0.35 0.35 0.35 RG 0.6 w 0.3 0.3 {w - 0.6:.2f} {h - 0.6:.2f} re B Q "
+               f"q {ink[0]:.3f} {ink[1]:.3f} {ink[2]:.3f} rg {txt} Q")
+    ap = _form(writer, w, h, content, geom, fonts=True)
+    a = DictionaryObject({
+        NameObject('/Type'): NameObject('/Annot'), NameObject('/Subtype'): NameObject('/FreeText'),
+        NameObject('/Rect'): ArrayObject([FloatObject(v) for v in geom.rect(u0, v0, u1, v1)]),
+        NameObject('/Contents'): TextStringObject(contents),
+        NameObject('/DA'): TextStringObject(f"{ink[0]:.3f} {ink[1]:.3f} {ink[2]:.3f} rg /Helv {size:.1f} Tf"),
+        NameObject('/C'): _rgb(fill), NameObject('/F'): NumberObject(4), NameObject('/Rotate'): NumberObject(geom.rot),
+        NameObject('/T'): TextStringObject(AUTHOR), NameObject('/Subj'): TextStringObject(subject),
+        NameObject('/AP'): DictionaryObject({NameObject('/N'): ap})})
+    a[NameObject('/DR')] = DictionaryObject({NameObject('/Font'): _font_res(writer)['/Font']})
+    _attach(writer, page, a)
+
+
+def add_sheet_box(writer, page, geom, u, v, rows, size=9.0):
+    """'JOINT RESTRAINT - THIS SHEET' box: rows = [(rgb or None, text)], plus a key"""
+    lh = size * 1.55
+    title = 'JOINT RESTRAINT - THIS SHEET'
+    keyh = lh * 1.2
+    w = max([len(title) * size * 0.62] + [len(_latin(t)) * size * 0.55 + 22 for _, t in rows] + [300]) + 12
+    h = lh * (len(rows) + 1) + keyh + 10
+    ops = [f"q 1 1 1 rg 0.15 0.15 0.15 RG 1.2 w 0.6 0.6 {w - 1.2:.2f} {h - 1.2:.2f} re B Q"]
+    y = h - 6 - size
+    ops.append(f"q 0 0 0 rg BT /Helv {size + 1:.2f} Tf 8 {y:.2f} Td ({_esc(title)}) Tj ET "
+               f"BT /Helv {size + 1:.2f} Tf 8.3 {y:.2f} Td ({_esc(title)}) Tj ET Q")
+    for rgb, t in rows:
+        y -= lh
+        if rgb:
+            c = [v / 255 for v in rgb]
+            ops.append(f"q {c[0]:.3f} {c[1]:.3f} {c[2]:.3f} rg 8 {y - 1:.2f} 9 {size:.2f} re f Q")
+        ops.append(f"q 0 0 0 rg BT /Helv {size:.2f} Tf 22 {y:.2f} Td ({_esc(_latin(t))}) Tj ET Q")
+    y -= keyh
+    hl = HILITE
+    ops.append(f"q {hl[0]} {hl[1]} {hl[2]} RG 8 w 1 J 12 {y + 3:.2f} m 40 {y + 3:.2f} l S Q")
+    ops.append(f"q 0 0 0 rg BT /Helv {size - 1:.2f} Tf 46 {y:.2f} Td (restrained pipe) Tj ET Q")
+    ops.append(f"q {TICK[0]} {TICK[1]} {TICK[2]} RG 2 w 126 {y - 3:.2f} m 126 {y + 9:.2f} l S Q")
+    ops.append(f"q 0 0 0 rg BT /Helv {size - 1:.2f} Tf 132 {y:.2f} Td (restraint ends) Tj ET Q")
+    ops.append(f"q 0.5 0.5 0.5 rg 0.15 0.15 0.15 RG 0.9 w 218 {y:.2f} 6 6 re b Q")
+    ops.append(f"q 0 0 0 rg BT /Helv {size - 1:.2f} Tf 230 {y:.2f} Td (fitting) Tj ET Q")
+    ap = _form(writer, w, h, ' '.join(ops), geom, fonts=True)
+    contents = title + '\n' + '\n'.join(t for _, t in rows)
+    a = DictionaryObject({
+        NameObject('/Type'): NameObject('/Annot'), NameObject('/Subtype'): NameObject('/FreeText'),
+        NameObject('/Rect'): ArrayObject([FloatObject(x) for x in geom.rect(u, v, u + w, v + h)]),
+        NameObject('/Contents'): TextStringObject(contents),
+        NameObject('/DA'): TextStringObject(f"0 0 0 rg /Helv {size:.1f} Tf"), NameObject('/F'): NumberObject(4),
+        NameObject('/Rotate'): NumberObject(geom.rot),
+        NameObject('/T'): TextStringObject(AUTHOR), NameObject('/Subj'): TextStringObject('Joint restraint - sheet totals'),
+        NameObject('/AP'): DictionaryObject({NameObject('/N'): ap})})
+    a[NameObject('/DR')] = DictionaryObject({NameObject('/Font'): _font_res(writer)['/Font']})
+    _attach(writer, page, a)
+    return (u, v, u + w, v + h)
+
+
+def empty_spot(doc, pgi, w, h, avoid):
+    """top-left corner (displayed points) of the emptiest w x h area inside the drawing"""
+    import numpy as np
+    from .ocr import render
+    dpi = 12
+    img = render(doc, pgi, dpi)
+    ink = (img < 200).astype(np.float32)
+    s = dpi / 72
+    for a in avoid:
+        x0, y0, x1, y1 = [int(v * s) for v in a]
+        ink[max(0, y0):y1 + 1, max(0, x0):x1 + 1] += 1
+    H, W = ink.shape
+    bw, bh = max(1, int(w * s) + 1), max(1, int(h * s) + 1)
+    ii = np.pad(ink.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    best = None
+    x_lo, x_hi = int(W * 0.04), int(W * 0.86) - bw
+    y_lo, y_hi = int(H * 0.05), int(H * 0.95) - bh
+    for y in range(y_lo, max(y_lo + 1, y_hi), 2):
+        for x in range(x_lo, max(x_lo + 1, x_hi), 2):
+            v = ii[y + bh, x + bw] - ii[y, x + bw] - ii[y + bh, x] + ii[y, x]
+            if best is None or v < best[0] - 1e-6:
+                best = (v, x, y)
+    return best[1] / s, best[2] / s
+
+
 def add_box(writer, page, geom, box, color, subject, contents, dashed=False, width=2.0):
     u0, v0, u1, v1 = box
     w, h = u1 - u0, v1 - v0
@@ -247,6 +370,67 @@ def _why_not(f):
         if x.startswith(reasons):
             return x
     return 'unchecked in the tool'
+
+
+def _rl(d):
+    """restrained length per leg as short text: 23' / 99'/25' (reducer large/small)"""
+    import re as _re
+    vals = _re.findall(r'x ([\d.]+) ft', d['legs'])
+    vals = list(dict.fromkeys(vals))
+    return '/'.join(f"{float(v):g}'" for v in vals[:2]) if vals else 'no length'
+
+
+def cell_text(f, d):
+    """(text, state) for one fitting: state on / check / off"""
+    if d is None:
+        why = _why_not(f)
+        short = ('dup' if why.startswith(('duplicate', 'possible duplicate')) else 'hydrant' if 'hydrant' in why
+                 else 'service' if why.startswith('smaller') else 'existing' if why.startswith('existing')
+                 else 'no size' if why.startswith('no pipe') else 'off')
+        return f"\u2013 {short}".replace('\u2013', '-'), 'off'
+    hard = [x for x in f['flags'] if not x.startswith(('line type', 'tapping valve'))]
+    return (f"{'! ' if hard else ''}{d['mj']} MJ \u00b7 {_rl(d)}"), ('check' if hard else 'on')
+
+
+def _schedule_column(writer, page, geom, sch, row_fits, detail, taken):
+    """RESTRAINT column beside a structure schedule"""
+    rows = sch['rows']
+    x1 = max(r[2] for r in rows + [sch['hdr']])
+    x0 = min(r[0] for r in rows + [sch['hdr']])
+    h = rows[0][3] - rows[0][1]
+    size = max(5.5, min(9.0, h * 0.5))
+    texts = []
+    for r in rows:
+        fs = row_fits.get(tuple(round(v, 1) for v in r), [])
+        if not fs:
+            texts.append(('-', 'off', 'not a fitting that gets restrained (air release valve, meter, ...)'))
+            continue
+        parts, states, notes = [], [], []
+        for f in fs:
+            d = detail.get(f['id']) if f.get('include') else None
+            t, st = cell_text(f, d)
+            parts.append(t)
+            states.append(st)
+            notes.append(f"#{f['id']} {_size_txt(f)} {vocab.FIT_LABEL.get(f['kind'], f['kind'])}: " +
+                         (d['legs'] + f" ({d['mj']} fitting joint restraints)" if d else _why_not(f)) +
+                         ''.join('; ' + x for x in f['flags'] if not x.startswith('line type')))
+        st = 'check' if 'check' in states else 'on' if 'on' in states else 'off'
+        texts.append((' + '.join(parts), st, '\n'.join(notes)))
+    w = max([len(t) * size * 0.55 + 10 for t, _, _ in texts] + [len('RESTRAINT') * size * 0.62 + 12])
+    u = x1 + 2
+    if u + w > geom.dw - 4 or any(_hit((u, rows[0][1], u + w, rows[-1][3]), t) for t in taken):
+        u = x0 - w - 2
+    hb = sch['hdr']
+    add_cell(writer, page, geom, (u, hb[1], u + w, hb[3]), 'RESTRAINT', (0.16, 0.16, 0.16), (1, 1, 1),
+             size, 'Joint restraint - schedule column',
+             'MJ = fitting joint restraints; length = restrained pipe each way from the fitting (from the table)',
+             bold=True)
+    for r, (t, st, note) in zip(rows, texts):
+        fill = CELL_ON if st == 'on' else CELL_CHECK if st == 'check' else CELL_OFF
+        inkc = (0, 0, 0) if st != 'off' else (0.55, 0.55, 0.55)
+        add_cell(writer, page, geom, (u, r[1], u + w, r[3]), t, fill, inkc, size,
+                 'Joint restraint' if st != 'off' else 'Joint restraint - not counted', note)
+    taken.append((u, hb[1], u + w, rows[-1][3]))
 
 
 def _schedule_row(writer, page, geom, bb, group, detail, shared_ids, taken):
@@ -430,69 +614,130 @@ def build(plan_path, project, result, sets, settings, tables, fits, sheets, tabl
     for g in result.get('overlaps', []):
         shared_ids.update(g.get('ids', []))
     marked_pages = set()
-    # restrained lengths along the drawn pipes
-    zone_note = None
+    import math as _m
+    import pypdfium2 as _pdfium
+    pdoc = _pdfium.PdfDocument(plan_path)
+    sheet_rows = collections.defaultdict(dict)      # page -> line -> totals
+    J_of = {l: float(c.get('joint_len') or 20) for l, c in settings.get('lines', {}).items()}
+    for f in fits:
+        d = detail.get(f['id']) if f.get('include') else None
+        if d is not None and f.get('source') == 'schedule':
+            t = sheet_rows[f['page']].setdefault(f['line'], dict(mj=0, pj=0, lf=0.0, n=0, rgb=None))
+            t['mj'] += d['mj']
+            t['n'] += int(f.get('qty') or 1)
+    # restrained pipe: one highlighter band, red ticks where restraint ends, a dot at each fitting
     if pipe_info and pipe_info.get('pages') and pipe_info.get('pt_per_ft'):
         from . import pipes as P
-        lines_lbl = {}
         for i, info in pipe_info['pages'].items():
             if not info:
                 continue
-            cover, marks = P.zones(info, fits, i, pipe_info['pt_per_ft'], sets, settings)
+            cover, marks, ends, runs = P.zones(info, fits, i, pipe_info['pt_per_ft'], sets, settings)
             page = writer.pages[nsum + i]
-            for rgb, segs in cover.items():
-                col = tuple(v / 255 for v in rgb)
-                line = info.get('line_of', {}).get(rgb, 'utility line')
-                add_ink(writer, page, segs, col, 9.0, 0.38, f'Joint restraint - restrained pipe ({line})',
-                        f'Restrained pipe on the {line}: every pipe joint inside the shaded length is restrained '
-                        f'(restrained length from the table, drawn at 1" = {pipe_info["ft_per_in"]}\').')
+            band = [sg for segs in cover.values() for sg in segs]
+            add_ink(writer, page, band, HILITE, 11.0, 0.55, 'Joint restraint - restrained pipe',
+                    f'Restrained pipe: restrain every pipe joint inside the highlighted length '
+                    f'(lengths from the restraint table, drawn at 1" = {pipe_info["ft_per_in"]}\').')
+            ticks = []
+            for rgb, lst in ends.items():
+                for (x, y), (dx, dy) in lst:
+                    L = _m.hypot(dx, dy) or 1
+                    nx, ny = -dy / L * 8, dx / L * 8
+                    ticks.append((x - nx, y - ny, x + nx, y + ny))
+            add_ink(writer, page, ticks, TICK, 2.4, 1.0, 'Joint restraint - restraint ends',
+                    'Restrained length ends here: restrain pipe joints up to this mark.')
             for fid, rgb, pt in marks:
                 f = next(x for x in fits if x['id'] == fid)
                 d = detail.get(fid)
-                add_dot(writer, page, pt, tuple(v / 255 for v in rgb), f"#{fid}",
-                        f"#{fid} {_size_txt(f)} {vocab.FIT_LABEL.get(f['kind'], f['kind'])}" +
-                        (f": {d['legs']}" if d else ''))
-            if cover:
+                add_fitting_dot(writer, page, pt, tuple(v / 255 for v in rgb),
+                                f"#{fid} {_size_txt(f)} {vocab.FIT_LABEL.get(f['kind'], f['kind'])}" +
+                                (f": {d['legs']}" if d else ''))
+            for rgb, lens in runs.items():
+                line = info.get('line_of', {}).get(rgb)
+                if not line:
+                    continue
+                t = sheet_rows[i].setdefault(line, dict(mj=0, pj=0, lf=0.0, n=0, rgb=None))
+                t['rgb'] = rgb
+                J = J_of.get(line, 20.0)
+                t['lf'] += sum(lens)
+                t['pj'] += sum(_m.ceil(L / J - 1e-9) for L in lens)
+            if band:
                 marked_pages.add(i)
-        zone_note = pipe_info
-    # one box + one label per callout block (a block can hold several fittings: TEE W/ GATE VALVE)
-    blocks = {}
+    # schedules: a RESTRAINT column beside each one
+    taken = {}
     for f in fits:
         if f.get('bbox'):
+            bb = f['bbox']
+            taken.setdefault(f['page'], []).append((bb[0] - 1, bb[1] - 1, bb[2] + 1, bb[3] + 1))
+    scheds = {}
+    for f in fits:
+        if f.get('sched'):
+            sc = scheds.setdefault((f['page'], f['sched']['key']), dict(sch=f['sched'], rows={}))
+            sc['rows'].setdefault(tuple(round(v, 1) for v in f['bbox']), []).append(f)
+    for (pg, key), sc in sorted(scheds.items()):
+        page = writer.pages[nsum + pg]
+        _schedule_column(writer, page, PageGeom(page), sc['sch'], sc['rows'], detail, taken.setdefault(pg, []))
+        marked_pages.add(pg)
+    # callouts read from plan text (plans with real text): one compact label each
+    blocks = {}
+    for f in fits:
+        if f.get('bbox') and not f.get('sched'):
             blocks.setdefault((f['page'], tuple(round(v, 1) for v in f['bbox'])), []).append(f)
-    taken = {}
-    for (pg, bb), group in blocks.items():
-        taken.setdefault(pg, []).append((bb[0] - 3, bb[1] - 3, bb[2] + 3, bb[3] + 3))
-    note_shared = False
     for (pg, bb), group in sorted(blocks.items(), key=lambda kv: (kv[0][0], kv[0][1][1], kv[0][1][0])):
         page = writer.pages[nsum + pg]
         geom = PageGeom(page)
-        if all(f.get('source') == 'schedule' for f in group):
-            _schedule_row(writer, page, geom, bb, group, detail, shared_ids, taken[pg])
-            marked_pages.add(pg)
-            continue
-        lines, any_on, any_check = [], False, False
+        parts, states = [], []
         for f in group:
             d = detail.get(f['id']) if f.get('include') else None
-            sh = f['id'] in shared_ids and d is not None
-            note_shared |= sh
-            l, on, chk = fitting_label(f, d, sh)
-            lines += l
-            any_on |= on
-            any_check |= chk and on
-        color = (ORANGE if any_check else BLUE) if any_on else GRAY
-        subject = 'Joint restraint' if any_on else 'Joint restraint - not counted'
-        pad = 3
-        box = (bb[0] - pad, bb[1] - pad, bb[2] + pad, bb[3] + pad)
-        add_box(writer, page, geom, box, color, subject, '\n'.join(lines), dashed=not any_on,
-                width=2.0 if any_on else 1.5)
-        size = max(6.0, min(14.0, float(group[0].get('tsize') or 9) * 0.9))
-        w, h = _label_size(lines, size)
-        u, v = place_label(box, w, h, taken[pg], geom)
-        r = add_label(writer, page, geom, u, v, lines, color, size, subject, '\n'.join(lines),
-                      fill=(1, 1, 0.92) if any_on else (0.96, 0.96, 0.96))
-        taken[pg].append(r)
+            t, st = cell_text(f, d)
+            parts.append(t)
+            states.append(st)
+        st = 'check' if 'check' in states else 'on' if 'on' in states else 'off'
+        color = {'on': BLUE, 'check': ORANGE, 'off': GRAY}[st]
+        box = (bb[0] - 2, bb[1] - 2, bb[2] + 2, bb[3] + 2)
+        add_box(writer, page, geom, box, color, 'Joint restraint', ' + '.join(parts), dashed=st == 'off', width=1.2)
+        size = max(6.0, min(11.0, float(group[0].get('tsize') or 9) * 0.85))
+        text = ' + '.join(parts)
+        w, h = _label_size([text], size)
+        tk = taken.setdefault(pg, [])
+        u, v = place_label(box, w, h, tk, geom)
+        tk.append(add_label(writer, page, geom, u, v, [text], color, size, 'Joint restraint', text,
+                            fill={'on': CELL_ON, 'check': CELL_CHECK, 'off': CELL_OFF}[st]))
         marked_pages.add(pg)
+        for f in group:
+            d = detail.get(f['id']) if f.get('include') else None
+            if d is not None:
+                t = sheet_rows[pg].setdefault(f['line'], dict(mj=0, pj=0, lf=0.0, n=0, rgb=None))
+                t['mj'] += d['mj']
+                t['pj'] += d['bell']
+                t['n'] += int(f.get('qty') or 1)
+    # a small totals box on each sheet, in its emptiest spot
+    for pg, by_line in sorted(sheet_rows.items()):
+        if not by_line:
+            continue
+        page = writer.pages[nsum + pg]
+        geom = PageGeom(page)
+        rows = []
+        for line in vocab.LINE_TYPES:
+            t = by_line.get(line)
+            if not t:
+                continue
+            txt = f"{line}: {t['n']} fittings, {t['mj']} MJ"
+            if t['lf']:
+                txt += f", {t['pj']} pipe jts, {t['lf']:,.0f} LF restrained"
+            elif t['pj']:
+                txt += f", {t['pj']} pipe jts"
+            rows.append((t['rgb'], txt))
+        size = 9.0
+        w = max([len('JOINT RESTRAINT - THIS SHEET') * (size + 1) * 0.62] +
+                [len(t) * size * 0.55 + 22 for _, t in rows] + [300]) + 12
+        h = size * 1.55 * (len(rows) + 1) + size * 1.55 * 1.2 + 10
+        try:
+            u, v = empty_spot(pdoc, pg, w + 16, h + 16, taken.get(pg, []))
+        except Exception:
+            u, v = 40, 40
+        add_sheet_box(writer, page, geom, u + 8, v + 8, rows, size)
+        marked_pages.add(pg)
+    pdoc.close()
     # the table(s) on the details sheet
     for t in tables:
         page = writer.pages[nsum + t['page']]

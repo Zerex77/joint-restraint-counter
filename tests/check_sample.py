@@ -30,7 +30,9 @@ assert len(pdf.pages) == S.plan.npages + 1, len(pdf.pages)
 ann = [a.get_object() for p in pdf.pages for a in (p.get('/Annots') or [])]
 assert all(a['/T'] == 'Joint Restraint Counter' for a in ann)
 blocks = {(f['page'], tuple(f['bbox'])) for f in S.fits if f.get('bbox')}
-assert len(ann) == 2 * (len(blocks) + len(S.tables)), (len(ann), len(blocks))
+sheets_with_counts = {f['page'] for f in S.fits if f.get('include') and f.get('size')}
+assert len(ann) == 2 * (len(blocks) + len(S.tables)) + len(sheets_with_counts), (len(ann), len(blocks))
+assert sum(1 for a in ann if a.get('/Subj') == 'Joint restraint - sheet totals') == len(sheets_with_counts)
 assert 'RESTRAINED JOINT TABLE' in pdf.pages[0].extract_text().upper()
 info = S.table_info()
 assert info['ok'] and 'sheet C-9.0' in info['lines'][0], info

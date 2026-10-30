@@ -464,13 +464,14 @@ def zones(info, fits, page, pt_per_ft, sets, settings):
             dist = net.dist_from(p['seg'], p['t'], R)
             cover[tuple(p['rgb'])] += net.covered(p['seg'], p['t'], dist, R)
         marks.append((f['id'], tuple(p['rgb']), p['pt']))
-    out = {}
+    out, ends, runs = {}, {}, {}
     for rgb, pieces in cover.items():
         net = info['nets'][rgb]
         merged = collections.defaultdict(list)
         for k, a, b in pieces:
             merged[k].append((a, b))
         lines = []
+        spans_by_k = {}
         for k, iv in merged.items():
             iv.sort()
             cur = list(iv[0])
@@ -482,11 +483,47 @@ def zones(info, fits, page, pt_per_ft, sets, settings):
                     spans.append(cur)
                     cur = [a, b]
             spans.append(cur)
+            spans_by_k[k] = spans
             A, B = net.nodes[net.segs[k][0]], net.nodes[net.segs[k][1]]
             for a, b in spans:
                 if b - a <= 1e-6:
                     continue
                 lines.append((A[0] + a * (B[0] - A[0]), A[1] + a * (B[1] - A[1]),
                               A[0] + b * (B[0] - A[0]), A[1] + b * (B[1] - A[1])))
+                # where restraint stops partway along a segment: an end tick, square to the pipe
+                for tt in (a, b):
+                    if 1e-4 < tt < 1 - 1e-4:
+                        ends.setdefault(rgb, []).append(((A[0] + tt * (B[0] - A[0]), A[1] + tt * (B[1] - A[1])),
+                                                         (B[0] - A[0], B[1] - A[1])))
         out[rgb] = lines
-    return out, marks
+        # shaded runs (connected pieces) and their lengths, for the sheet's pipe-joint count
+        par = {}
+
+        def fnd(x):
+            while par.setdefault(x, x) != x:
+                par[x] = par[par[x]]
+                x = par[x]
+            return x
+        lens = collections.defaultdict(float)
+        for k, iv in spans_by_k.items():
+            a_n, b_n = net.segs[k]
+            L = net.seg_len(k)
+            for a, b in iv:
+                piece = ('p', k, a)
+                fnd(piece)
+                if a <= 1e-6:
+                    par[fnd(piece)] = fnd(('n', a_n))
+                if b >= 1 - 1e-6:
+                    par[fnd(piece)] = fnd(('n', b_n))
+                lens[piece] = (b - a) * L
+        # linetype gaps (bridged in the network) don't split a run of pipe
+        for n, nbrs in net.adj.items():
+            if ('n', n) in par:
+                for m, w, kk in nbrs:
+                    if kk == -1 and ('n', m) in par:
+                        par[fnd(('n', n))] = fnd(('n', m))
+        totals = collections.defaultdict(float)
+        for piece, L in lens.items():
+            totals[fnd(piece)] += L
+        runs[rgb] = [v / pt_per_ft for v in totals.values() if v > 0]
+    return out, marks, ends, runs

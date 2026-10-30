@@ -40,29 +40,30 @@ It runs as a single Windows `.exe`: nothing to install, and nothing leaves your 
 
 ## Marked-up plans
 
-**Download marked-up plans** gives you the whole plan set back with:
-* **a summary sheet in front:** quantities by line and size, where the table came from (and any
-  cells changed from it), the double counts that were removed, the settings, and a markup key
-* **the restraint table** on the details sheet boxed in green and labeled with the lines it was used
-  for (orange if cells were changed in the tool, gray dashed if it wasn't used)
-* **every fitting callout** boxed and labeled, e.g. `#7 8"x6" TEE (BRANCH)  MJ 3 | PIPE JT 3 | RL 1 x 47 ft (branch)`
-  * blue: counted
-  * orange: counted, check the note on the label
-  * gray dashed: found but not counted, with the reason (e.g. `duplicate of #6`, `existing / removed fitting`)
-  * `*` after PIPE JT: shares restrained pipe with nearby fittings; the summary sheet counts it once
-* bookmarks to the summary and every marked sheet
+**Download marked-up plans** gives you the whole plan set back, marked so it reads at a glance:
 
-* **restrained pipe shaded along the utility lines** (colour-coded plans): each fitting from the
-  structure schedules is found on the drawing by following its callout tag ([FM-11], [W-129]) and
-  leader to the pipe; its restrained length is shaded along that pipe in the line's colour, around
-  curves and through bends, with a numbered dot at the fitting. Zones stay on the pipe they start on
-  (they don't run up hydrant or service laterals). The drawing scale is measured from the fittings'
+* **Restrained pipe highlighted in yellow** along the utility lines (colour-coded plans), with a
+  **red tick where restraint stops** and a small dot at each fitting. Each fitting from the structure
+  schedules is found on the drawing by following its callout tag ([FM-11], [W-129]) and leader to
+  the pipe; its restrained length runs along that pipe around curves and bends, but not up hydrant or
+  service laterals. Overlapping lengths merge into one band. The scale is measured from the fittings'
   stations and snapped to a standard scale (e.g. 1" = 40'); you can type it in step 3 instead.
-  Fittings whose tag or leader can't be followed are still counted, just not shaded.
+* **A RESTRAINT column beside every structure schedule**: `2 MJ · 23'` (fitting joint restraints and
+  the restrained length each way) for counted fittings, orange `!` when something needs a check, gray
+  `- dup` / `- hydrant` / `- service` for entries that aren't counted. Hover a cell (or open it in the
+  Bluebeam Markups List) for the full detail.
+* **A small totals box on each sheet**, placed in an empty area: per line, fittings, MJ restraints,
+  pipe joints and LF of restrained pipe on that sheet, with a key.
+* **The restraint table** on the details sheet boxed in green with the lines it was used for (orange
+  if cells were changed in the tool).
+* **A summary sheet in front** with the quantities, where the table came from, the double counts
+  removed and the settings; bookmarks to every marked sheet.
 
-The markups are real PDF annotations (rectangles and text boxes, author *Joint Restraint Counter*),
-so in Bluebeam they show in the **Markups List** and can be moved, edited, hidden, filtered or
-exported like any other markup. Rotated sheets are handled; labels read upright.
+On plans with real text (no schedules), each fitting callout gets a compact label instead
+(`#7 3 MJ · 47'`, blue counted / orange check / gray not counted).
+
+The markups are real PDF annotations (author *Joint Restraint Counter*), so in Bluebeam they show in
+the **Markups List** and can be moved, hidden, filtered or exported. Rotated sheets are handled.
 
 ## Plans with CAD text plotted as linework
 

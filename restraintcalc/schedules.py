@@ -111,6 +111,9 @@ def to_fits(tbl, page, sheet):
                 lens[len(m.group(1))] += 1
     int_len = lens.most_common(1)[0][0] if lens else None
     out = []
+    rb = tbl['row_boxes']
+    sched = dict(key=f"{page}:{round(rb[0][0])}:{round(rb[0][1])}", hdr=list(rb[hdr_i]),
+                 rows=[list(rb[i]) for i in body], line=line)
     for i in body:
         r = rows[i]
         typ = (r[cols['type']] or '').strip()
@@ -128,7 +131,7 @@ def to_fits(tbl, page, sheet):
             f.update(page=page, sheet=sheet, station=sta if STA_OK.match(sta or '') else '', line=line,
                      material=vocab.material(typ) or '', text=f"{tbl['title'].title()[:40]} #{no}: {typ}",
                      bbox=[x0, y0, x1, y1], tsize=max(6.0, (y1 - y0) * 0.45), ref=f"{line}|{no}" if no else '',
-                     source='schedule')
+                     source='schedule', sched=sched)
             if fixed and f['station']:
                 f['flags'].append(f"station read as '{r[cols['sta']]}', using {f['station']}")
             if 'sta' in cols and not f['station']:
