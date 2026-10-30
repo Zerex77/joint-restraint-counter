@@ -12,8 +12,17 @@ from .pdftext import PlanPDF
 DEFAULT_LEN = {'PVC': 20, 'DIP': 18, 'HDPE': 50}
 
 
+class Busy(RuntimeError):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
 class Job:
     def __init__(self):
+        self.cancel = False
         self.running = False
         self.msg = ''
         self.frac = 0.0
@@ -75,13 +84,15 @@ class Session:
     # ------------------------------------------------------------ jobs
     def run_job(self, fn, *args):
         if self.job.running:
-            raise RuntimeError('Still working on the last step. Give it a moment.')
+            raise Busy('Still working on the last step. Give it a moment.')
         self.job = Job()
         self.job.running = True
 
         def go():
             try:
                 fn(*args)
+            except Cancelled:
+                pass
             except Exception as e:
                 traceback.print_exc()
                 self.job.error = str(e)
@@ -91,11 +102,20 @@ class Session:
         threading.Thread(target=go, daemon=True).start()
 
     def progress(self, i, n, msg):
+        if self.job.cancel:
+            raise Cancelled()
         self.job.frac = i / max(n, 1)
         self.job.msg = msg
 
     # ------------------------------------------------------------ steps
     def open_pdf(self, path, name):
+        if self.job.running:                       # a new plan set replaces whatever was being read
+            self.job.cancel = True
+            import time
+            for _ in range(300):
+                if not self.job.running:
+                    break
+                time.sleep(0.1)
         with self.lock:
             if self.plan:
                 self.plan.close()

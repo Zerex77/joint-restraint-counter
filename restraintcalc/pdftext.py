@@ -94,6 +94,84 @@ def _mkword(its):
                 s0=its[0]['s0'], s1=its[-1]['s1'], p=sum(i['p'] for i in its) / len(its), u=its[0]['u'])
 
 
+def pdfium_words(page, nobj=None, idx=None):
+    """Words on a page as displayed (top-left origin, page rotation applied)."""
+    import pypdfium2.raw as R
+    rot = page.get_rotation() % 360
+    mx0, my0, mx1, my1 = page.get_mediabox()
+    W, H = mx1 - mx0, my1 - my0
+    if nobj is not None:
+        nobj[idx] = R.FPDFPage_CountObjects(page.raw)
+
+    def pt(X, Y):
+        X, Y = X - mx0, Y - my0
+        if rot == 0:
+            return X, H - Y
+        if rot == 90:
+            return Y, X
+        if rot == 180:
+            return W - X, Y
+        return H - Y, W - X
+
+    def vec(dx, dy):
+        if rot == 0:
+            return dx, -dy
+        if rot == 90:
+            return dy, dx
+        if rot == 180:
+            return -dx, dy
+        return -dy, -dx
+
+    tp = page.get_textpage()
+    n = tp.count_chars()
+    out, cur = [], []
+
+    def flush():
+        if cur:
+            w = _mk_word(cur)
+            if w.t.strip():
+                out.append(w)
+        cur.clear()
+    for k in range(n):
+        code = R.FPDFText_GetUnicode(tp.raw, k)
+        ch = chr(code) if code else ''
+        if not ch or ch.isspace() or code in (0xFFFE, 0xFFFF):
+            flush()
+            continue
+        l, b, r, t = tp.get_charbox(k, loose=True)
+        if r - l <= 0 and t - b <= 0:
+            continue
+        th = R.FPDFText_GetCharAngle(tp.raw, k)
+        if th < 0:
+            th = 0.0
+        ux, uy = vec(math.cos(th), -math.sin(th))
+        ang = int(round(math.degrees(math.atan2(uy, ux)))) % 360
+        corners = [pt(l, b), pt(r, b), pt(l, t), pt(r, t)]
+        xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+        ss = [x * ux + y * uy for x, y in corners]
+        ps = [-x * uy + y * ux for x, y in corners]
+        it = dict(t=ch, x0=min(xs), x1=max(xs), y0=min(ys), y1=max(ys), u=(ux, uy), ang=ang,
+                  s0=min(ss), s1=max(ss), p=(min(ps) + max(ps)) / 2, size=max(max(ps) - min(ps), 1.0))
+        if cur:
+            pv = cur[-1]
+            if abs(((ang - pv['ang']) + 180) % 360 - 180) > 2 or abs(it['p'] - pv['p']) > 0.45 * it['size'] \
+                    or it['s0'] - pv['s1'] > 0.6 * it['size'] or it['s1'] < pv['s0'] - 0.2 * it['size']:
+                flush()
+        cur.append(it)
+    flush()
+    tp.close()
+    return out
+
+
+def _mk_word(its):
+    return Word(t=''.join(i['t'] for i in its).strip(),
+                x0=min(i['x0'] for i in its), x1=max(i['x1'] for i in its),
+                y0=min(i['y0'] for i in its), y1=max(i['y1'] for i in its),
+                ang=its[0]['ang'], size=sorted(i['size'] for i in its)[len(its) // 2],
+                s0=min(i['s0'] for i in its), s1=max(i['s1'] for i in its),
+                p=sum(i['p'] for i in its) / len(its), u=its[0]['u'])
+
+
 class Line:
     def __init__(self, words):
         self.words = sorted(words, key=lambda w: w.s0)
@@ -194,34 +272,40 @@ def build_blocks(lines, vgap=1.0):
 
 
 class PlanPDF:
-    """An open plan set. Words per page are read on demand and cached."""
+    """An open plan set. Text is read with PDFium (fast even on sheets with hundreds of
+    thousands of CAD lines); pdfplumber is only opened for the gridded-table finder."""
 
     def __init__(self, path):
         self.path = path
-        self.pdf = pdfplumber.open(path)
-        self.npages = len(self.pdf.pages)
+        self._pl = None
         self._words = {}
+        self._nobj = {}
         self._lock = threading.RLock()
         with PDFIUM_LOCK:
             self.doc = pdfium.PdfDocument(path)
+            self.npages = len(self.doc)
+
+    @property
+    def pdf(self):
+        with self._lock:
+            if self._pl is None:
+                self._pl = pdfplumber.open(self.path)
+            return self._pl
 
     def page(self, i):
         return self.pdf.pages[i]
 
     def size(self, i):
-        p = self.pdf.pages[i]
-        return float(p.width), float(p.height)
+        """displayed (rotated) page size in points"""
+        with PDFIUM_LOCK:
+            w, h = self.doc[i].get_size()
+        return float(w), float(h)
 
     def words(self, i):
         with self._lock:
             if i not in self._words:
-                p = self.pdf.pages[i]
-                try:
-                    chars = p.chars
-                except Exception:
-                    chars = []
-                self._words[i] = build_words(chars)
-                p.flush_cache() if hasattr(p, 'flush_cache') else None
+                with PDFIUM_LOCK:
+                    self._words[i] = pdfium_words(self.doc[i], self._nobj, i)
             return self._words[i]
 
     def page_text_upper(self, i):
@@ -232,12 +316,7 @@ class PlanPDF:
         text exported as linework, which this tool can't read."""
         if len(self.words(i)) >= 40:
             return False
-        p = self.pdf.pages[i]
-        try:
-            n = len(p.curves) + len(p.lines)
-        except Exception:
-            n = 0
-        return n > 2000
+        return self._nobj.get(i, 0) > 2000
 
     def render(self, i, dpi=100, crop=None, box=None):
         """JPEG bytes of a page (optionally a crop box x0,y0,x1,y1 in points)."""
@@ -263,7 +342,8 @@ class PlanPDF:
 
     def close(self):
         try:
-            self.pdf.close()
+            if self._pl is not None:
+                self._pl.close()
         except Exception:
             pass
         with PDFIUM_LOCK:

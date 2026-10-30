@@ -66,6 +66,11 @@ tr.tot td{font-weight:700;background:#f2f5f9}
 .drop{border:2px dashed #9fb3c8;border-radius:12px;padding:50px;text-align:center;background:#fff;color:var(--mute)}
 .drop.hot{border-color:var(--acc);background:var(--acc2)}
 .drop b{color:var(--ink);font-size:16px}
+.busy{background:#fff;border:1px solid var(--acc);border-radius:10px;padding:12px 16px;margin-bottom:14px;position:sticky;top:62px;z-index:4}
+.busy .track{height:6px;background:var(--acc2);border-radius:3px;margin:8px 0 6px;overflow:hidden}
+.busy #busybar{height:6px;background:var(--acc);width:0;transition:width .3s}
+.spin{width:14px;height:14px;border:2px solid var(--acc2);border-top-color:var(--acc);border-radius:50%;animation:sp 0.8s linear infinite;display:inline-block}
+@keyframes sp{to{transform:rotate(360deg)}}
 .err{background:#fde8e7;color:var(--bad);padding:8px 12px;border-radius:6px;margin-bottom:12px;display:none}
 .hide{display:none}
 small.m{color:var(--mute)}
@@ -87,6 +92,9 @@ small.m{color:var(--mute)}
 </header>
 <main>
   <div class="err" id="err"></div>
+  <div id="busy" class="busy hide"><div class="row"><span class="spin"></span><b id="busymsg">Working</b></div>
+    <div class="track"><div id="busybar"></div></div>
+    <small class="m">Reading a big plan set can take a minute. You can keep clicking; anything you ask for runs as soon as this finishes.</small></div>
   <div id="start" class="drop" ondragover="event.preventDefault();this.classList.add('hot')" ondragleave="this.classList.remove('hot')" ondrop="dropped(event)">
     <b>Drop a plan set PDF here</b><br><br>or <button class="primary" onclick="pick()">choose a PDF</button><br><br>
     The tool finds the utility department's restrained joint table, reads the fitting callouts on the utility
@@ -158,8 +166,25 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function err(m){const e=$('err');e.textContent=m||'';e.style.display=m?'block':'none'}
 async function api(path,body){
-  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
-  const d=await r.json(); if(!r.ok){err(d.error);throw new Error(d.error)} err(''); return d;
+  for(;;){
+    const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+    const d=await r.json();
+    if(r.status==409){ await waitJob(); continue }   // still working: wait for it, then do this
+    if(!r.ok){err(d.error);throw new Error(d.error)} err(''); return d;
+  }
+}
+async function waitJob(){
+  const box=$('busy'), t0=Date.now();
+  for(;;){
+    const j=await (await fetch('/api/job')).json();
+    if(!j.running){ box.classList.add('hide'); $('bar').style.width='0'; if(j.error)err(j.error); return j }
+    box.classList.remove('hide');
+    const pct=Math.max(3,Math.round(j.frac*100));
+    $('bar').style.width=pct+'%'; $('busybar').style.width=pct+'%';
+    const sec=Math.round((Date.now()-t0)/1000);
+    $('busymsg').textContent=(j.msg||'Working')+(sec>4?`  (${sec} s)`:'');
+    await new Promise(r=>setTimeout(r,400));
+  }
 }
 function pick(){$('file').click()}
 $('file').onchange=e=>{if(e.target.files[0])upload(e.target.files[0])};
@@ -172,15 +197,8 @@ async function upload(f){
 function loadProj(){$('pfile').click()}
 $('pfile').onchange=async e=>{const f=e.target.files[0]; if(!f)return; S=await api('/api/project',JSON.parse(await f.text())); render()}
 async function watch(){
-  const bar=$('bar');
-  for(;;){
-    const j=await (await fetch('/api/job')).json();
-    bar.style.width=(j.running?Math.max(5,j.frac*100):0)+'%';
-    $('status').textContent=j.running?j.msg:'';
-    if(!j.running){ if(j.error)err(j.error); break }
-    $('start').classList.add('hide'); $('work').classList.remove('hide');
-    await new Promise(r=>setTimeout(r,400));
-  }
+  $('start').classList.add('hide'); $('work').classList.remove('hide');
+  await waitJob();
   S=await (await fetch('/api/state')).json(); render();
 }
 function render(){

@@ -60,7 +60,9 @@ def gridded_tables(plan, i):
             continue
         ncol = max(len(r) for r in rows)
         rows = [[(_cell(c) if c is not None else None) for c in r] + [None] * (ncol - len(r)) for r in rows]
-        out.append(dict(bbox=tuple(float(v) for v in t.bbox), rows=rows, source='grid'))
+        x0, top, x1, bottom = (float(v) for v in t.bbox)
+        dx = float(page.bbox[0]) if not (page.rotation or 0) % 360 else 0.0
+        out.append(dict(bbox=(x0 - dx, top, x1 - dx, bottom), rows=rows, source='grid'))
     return out
 
 

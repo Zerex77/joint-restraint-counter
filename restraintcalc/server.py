@@ -10,7 +10,7 @@ import webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
-from .session import Session
+from .session import Busy, Session
 
 SESSION = Session()
 UPLOAD_DIR = os.path.join(tempfile.gettempdir(), 'restraint_calc_uploads')
@@ -123,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self._send(404, {'error': 'not found'})
             return self._send(200, S.state())
+        except Busy as e:
+            return self._send(409, {'error': str(e), 'busy': True})
         except Exception as e:
             traceback.print_exc()
             return self._send(400, {'error': str(e)})
