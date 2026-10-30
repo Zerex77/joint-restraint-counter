@@ -68,6 +68,15 @@ def _plen(p):
     return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(p, p[1:]))
 
 
+def _is_letter(pts):
+    """strokes of the linetype's letters (W, RW, FM) drawn at pipe weight: short and bent, or tiny"""
+    L = _plen(pts)
+    if L >= MIN_PIECE:
+        return False
+    chord = math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1])
+    return L < 3.0 or (len(pts) >= 3 and L > 1.15 * chord)
+
+
 def split_paths(paths):
     """Per colour: pipe polylines (the heaviest stroke weight carrying real length) and thin ones."""
     by = collections.defaultdict(lambda: collections.defaultdict(float))
@@ -84,7 +93,7 @@ def split_paths(paths):
             if prgb != rgb or len(pts) < 2:
                 continue
             if w == heavy and heavy > thinw * 1.5:
-                if _plen(pts) >= MIN_PIECE:
+                if not _is_letter(pts):
                     pipes[rgb].append(pts)
             elif w < (heavy or 0):
                 thin[rgb].append(pts)
@@ -122,6 +131,7 @@ class Network:
                 self.segs.append((na, nb))
                 self.adj[na].append((nb, L, k))
                 self.adj[nb].append((na, L, k))
+        self._tee_in()
         # bridge linetype gaps: loose ends close to another node
         ends = [n for n, v in self.adj.items() if len(v) == 1]
         P = np.array(self.nodes) if self.nodes else np.zeros((0, 2))
@@ -150,6 +160,59 @@ class Network:
                 self.adj[n].append((best[1], best[0], -1))
                 self.adj[best[1]].append((n, best[0], -1))
 
+    def _split(self, k, t):
+        """put a node partway along segment k; returns the node"""
+        a, b = self.segs[k]
+        A, B = self.nodes[a], self.nodes[b]
+        L = math.hypot(B[0] - A[0], B[1] - A[1])
+        p = (A[0] + t * (B[0] - A[0]), A[1] + t * (B[1] - A[1]))
+        self.nodes.append(p)
+        n = len(self.nodes) - 1
+        self.adj[a] = [x for x in self.adj[a] if x[2] != k]
+        self.adj[b] = [x for x in self.adj[b] if x[2] != k]
+        self.segs[k] = (a, n)
+        self.adj[a].append((n, t * L, k))
+        self.adj[n].append((a, t * L, k))
+        k2 = len(self.segs)
+        self.segs.append((n, b))
+        self.adj[n].append((b, (1 - t) * L, k2))
+        self.adj[b].append((n, (1 - t) * L, k2))
+        return n
+
+    def _tee_in(self, reach=3.5):
+        """a branch drawn up to the side of the main ends partway along a main segment:
+        join it there so the network continues into the branch"""
+        ends = [n for n, v in self.adj.items() if len(v) == 1]
+        if not ends or not self.segs:
+            return
+        S = np.array([(self.nodes[a][0], self.nodes[a][1], self.nodes[b][0], self.nodes[b][1]) for a, b in self.segs])
+        for n in ends:
+            if len(self.adj[n]) != 1:
+                continue
+            px, py = self.nodes[n]
+            dx, dy = S[:, 2] - S[:, 0], S[:, 3] - S[:, 1]
+            L2 = dx * dx + dy * dy
+            L2[L2 == 0] = 1e-9
+            t = np.clip(((px - S[:, 0]) * dx + (py - S[:, 1]) * dy) / L2, 0, 1)
+            qx, qy = S[:, 0] + t * dx, S[:, 1] + t * dy
+            dd = np.hypot(px - qx, py - qy)
+            own = {x[2] for x in self.adj[n]}
+            order = np.argsort(dd)
+            for k in order[:6]:
+                k = int(k)
+                if dd[k] > reach:
+                    break
+                if k in own or not (0.02 < t[k] < 0.98):
+                    continue
+                m = self._split(k, float(t[k]))
+                self.adj[n].append((m, float(dd[k]), -1))
+                self.adj[m].append((n, float(dd[k]), -1))
+                S = np.vstack([S, [[self.nodes[self.segs[-1][0]][0], self.nodes[self.segs[-1][0]][1],
+                                    self.nodes[self.segs[-1][1]][0], self.nodes[self.segs[-1][1]][1]]]])
+                a, b = self.segs[k]
+                S[k] = (self.nodes[a][0], self.nodes[a][1], self.nodes[b][0], self.nodes[b][1])
+                break
+
     def snap(self, p, reach):
         """closest point on the network: (distance, seg index, t, point)"""
         best = None
@@ -169,7 +232,7 @@ class Network:
         A, B = self.nodes[a], self.nodes[b]
         return math.hypot(B[0] - A[0], B[1] - A[1])
 
-    def dist_from(self, k, t, limit, side=None, max_turn=65):
+    def dist_from(self, k, t, limit, side=None, max_turn=65, branch=False):
         """shortest distance along the pipe from a point on segment k to every node, following the
         pipe through junctions (no turns sharper than max_turn degrees, so a zone on the main
         doesn't run up a hydrant or service lateral). side 'a' / 'b': start toward that end only."""
@@ -183,6 +246,8 @@ class Network:
         if side in (None, 'b'):
             heapq.heappush(h, ((1 - t) * L, b, a))
         seen = set()
+        turned = {}
+        used = {k}
         N = self.nodes
         while h:
             d, n, prev = heapq.heappop(h)
@@ -193,25 +258,46 @@ class Network:
                 best[n] = d
             vx, vy = N[n][0] - N[prev][0], N[n][1] - N[prev][1]
             vl = math.hypot(vx, vy) or 1.0
-            for m, w, _ in self.adj[n]:
+            on_branch = turned.get((n, prev))
+            if branch and not on_branch and d >= 14:
+                continue                      # never found the branch near the tee
+            start = branch and not on_branch
+            for m, w, kk in self.adj[n]:
                 if m == prev:
                     continue
                 wx, wy = N[m][0] - N[n][0], N[m][1] - N[n][1]
                 wl = math.hypot(wx, wy) or 1.0
-                if (vx * wx + vy * wy) / (vl * wl) < cos_lim:
+                cos = (vx * wx + vy * wy) / (vl * wl)
+                if start:
+                    # a tee's branch length: near the tee, carry on along the main only to reach
+                    # the junction; the first real turn goes into the branch
+                    if cos < 0.5:
+                        turned[(m, n)] = True
+                    elif d + w > 14:
+                        continue
+                elif cos < cos_lim:
                     continue
+                if branch and turned.get((n, prev)):
+                    turned[(m, n)] = True
+                if kk >= 0 and d < limit:
+                    used.add(kk)
                 if (m, n) not in seen:
                     heapq.heappush(h, (d + w, m, n))
+        self.last_used = used
         return best
 
-    def covered(self, k0, t0, dist, R, side=None):
+    def covered(self, k0, t0, dist, R, side=None, src_r=None):
         """pieces of segments within R of the source: [(seg, from t, to t)]"""
         out = []
+        used = getattr(self, 'last_used', None)
         for k, (a, b) in enumerate(self.segs):
+            if used is not None and k not in used:
+                continue
             L = self.seg_len(k)
             if k == k0:
-                lo = t0 - R / L if side in (None, 'a') else t0
-                hi = t0 + R / L if side in (None, 'b') else t0
+                r = R if src_r is None else min(R, src_r)
+                lo = t0 - r / L if side in (None, 'a') else t0
+                hi = t0 + r / L if side in (None, 'b') else t0
                 out.append((k, max(0.0, lo), min(1.0, hi)))
                 continue
             da, db = dist.get(a, math.inf), dist.get(b, math.inf)
@@ -243,17 +329,40 @@ def find_tags(thin):
     return tags
 
 
-def read_tags(doc, pgi, H, tags):
+TAG_WL = '0123456789-WFMRXSC'
+
+
+def _tag_no(text):
+    import re
+    m = re.search(r'(\d{1,4})\s*$', (text or '').replace(' ', ''))
+    return m.group(1) if m else ''
+
+
+def read_tags(doc, pgi, H, tags, known=None):
+    """Read each tag's number ([FM-11] -> '11'). The whole tag is read (prefix and all), which
+    is far more reliable than the digits alone; tags whose number isn't a known schedule number
+    are read again one at a time, larger."""
     from . import ocr
+    import cv2
     if not tags or not ocr.available():
         return
-    crops = []
-    for t in tags:
+
+    def crop(t, dpi):
         x0, y0, x1, y1 = t['box']
-        w = x1 - x0
-        crops.append(ocr.render(doc, pgi, 500, (x0 + w * 0.36, H - y1 + 1.2, x1 - 1.2, H - y0 - 1.2)))
-    for t, n in zip(tags, ocr.stitch_ocr(crops, wl='0123456789')):
-        t['no'] = n.replace(' ', '')
+        im = ocr.render(doc, pgi, dpi, (x0 + 1.2, H - y1 + 1.2, x1 - 1.2, H - y0 - 1.2))
+        _, bw = cv2.threshold(im, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        return bw
+    texts = ocr.stitch_ocr([crop(t, 500) for t in tags], wl=TAG_WL)
+    for t, s in zip(tags, texts):
+        t['no'] = _tag_no(s)
+    if known:
+        for t in tags:
+            if t['no'] in known:
+                continue
+            bw = cv2.copyMakeBorder(crop(t, 700), 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+            alt = _tag_no(' '.join(r['text'] for r in ocr.tsv(bw, 7, TAG_WL)))
+            if alt in known or not t['no']:
+                t['no'] = alt
 
 
 def follow_leaders(thin, tags, nets, reach=25):
@@ -277,9 +386,30 @@ def follow_leaders(thin, tags, nets, reach=25):
                     best = s
         if best:
             t['at'] = dict(seg=best[1], t=best[2], pt=best[3])
+    # stacked callouts ("16x6 TEE [W-130] / 6\" 90 BEND [W-131] / ...") share one leader
+    for t in tags:
+        if t.get('at'):
+            continue
+        x0, y0, x1, y1 = t['box']
+        best = None
+        for o in tags:
+            if o is t or o['rgb'] != t['rgb'] or not o.get('at') or o.get('shared'):
+                continue
+            ox0, oy0, ox1, oy1 = o['box']
+            dx = max(0, max(ox0, x0) - min(ox1, x1))
+            dy = max(oy0 - y1, y0 - oy1, 0)
+            if dx < 120 and dy < 40 and abs((y0 + y1) / 2 - (oy0 + oy1) / 2) < 60:
+                score = dy + dx * 0.2
+                if best is None or score < best[0]:
+                    best = (score, o)
+        if best:
+            t['at'] = dict(best[1]['at'])
+            t['shared'] = True
+            t['stack'] = id(best[1])
+            best[1]['stack'] = id(best[1])
 
 
-def analyze_page(doc, pgi):
+def analyze_page(doc, pgi, known=None):
     """-> dict(nets={rgb: Network}, tags=[...]) for one utility sheet, or None"""
     with PDFIUM_LOCK:
         pg = doc[pgi]
@@ -293,36 +423,90 @@ def analyze_page(doc, pgi):
         return None
     nets = {rgb: Network(p) for rgb, p in pipes.items()}
     tags = find_tags(thin)
-    read_tags(doc, pgi, H, tags)
+    read_tags(doc, pgi, H, tags, known)
     follow_leaders(thin, tags, nets)
     return dict(nets=nets, tags=[t for t in tags if t.get('at') and t.get('no')])
 
 
 # ------------------------------------------------------------ placing fittings
 
-def place(fits, pages, sheets_info):
-    """Match tags to schedule fittings (same sheet, same number, line learned from colour).
-    Sets f['onpipe'] = dict(page, rgb, seg, t, pt)."""
+def _near(a, b):
+    """one character inserted, dropped or changed"""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    if len(a) > len(b):
+        a, b = b, a
+    return any(b[:i] + b[i + 1:] == a for i in range(len(b)))
+
+
+def place(fits, pages, sheets_info=None):
+    """Match tags to schedule fittings by line and structure number (numbers are unique per line
+    across the plan set, so a tag near a match line can point at the next sheet's schedule).
+    The colour of each line is learned from exact matches. Sets f['onpipe']."""
+    by_ref = collections.defaultdict(list)
+    for f in fits:
+        if f.get('ref'):
+            line, no = f['ref'].split('|')
+            by_ref[(line, no)].append(f)
+    for v in by_ref.values():
+        v.sort(key=lambda f: (not f.get('include'), f['page']))
+    # colour -> line, voted by exact number matches on every sheet
+    votes = collections.defaultdict(collections.Counter)
     for i, info in pages.items():
         if not info:
             continue
-        by_no = collections.defaultdict(list)
-        for f in fits:
-            if f.get('ref') and f['page'] == i:
-                by_no[f['ref'].split('|')[1]].append(f)
-        # which line is each colour? vote by tag numbers found in that line's schedule
-        votes = collections.defaultdict(collections.Counter)
         for t in info['tags']:
-            for f in by_no.get(t['no'], []):
-                votes[t['rgb']][f['line']] += 1
-        line_of = {rgb: v.most_common(1)[0][0] for rgb, v in votes.items() if v}
-        info['line_of'] = line_of
-        for t in info['tags']:
-            line = line_of.get(t['rgb'])
-            for f in by_no.get(t['no'], []):
-                if f['line'] == line and 'onpipe' not in f:
-                    f['onpipe'] = dict(page=i, rgb=t['rgb'], seg=t['at']['seg'], t=t['at']['t'], pt=t['at']['pt'])
-    # the same fitting listed again on the next sheet (match line) -> place it there too
+            for (line, no) in by_ref:
+                if no == t['no']:
+                    votes[t['rgb']][line] += 1
+    line_of = {rgb: v.most_common(1)[0][0] for rgb, v in votes.items() if v}
+    taken = set()
+    for i, info in pages.items():
+        if info:
+            info['line_of'] = {rgb: l for rgb, l in line_of.items() if rgb in info['nets']}
+    for pass_ in ('exact', 'near'):
+        for i, info in sorted(pages.items()):
+            if not info:
+                continue
+            for t in info['tags']:
+                if t.get('used'):
+                    continue
+                line = line_of.get(t['rgb'])
+                if not line or not t.get('no'):
+                    continue
+                if pass_ == 'exact':
+                    keys = [(line, t['no'])] if (line, t['no']) in by_ref else []
+                else:
+                    free = {k for k in by_ref if k[0] == line and k not in taken}
+                    keys = [k for k in free if _near(k[1], t['no'])]
+                    # the same number may sit on this sheet's schedule: prefer those
+                    here = [k for k in keys if any(f['page'] == i for f in by_ref[k])]
+                    keys = here if len(here) == 1 else keys
+                    if len(keys) != 1:
+                        continue
+                for k in keys:
+                    if k in taken:
+                        continue
+                    for f in by_ref[k]:
+                        if 'onpipe' not in f:
+                            f['onpipe'] = dict(page=i, rgb=t['rgb'], seg=t['at']['seg'], t=t['at']['t'],
+                                               pt=t['at']['pt'], stack=t.get('stack'))
+                    taken.add(k)
+                    t['used'] = True
+    stacks = collections.defaultdict(list)
+    for f in fits:
+        if f.get('onpipe') and f['onpipe'].get('stack'):
+            stacks[(f['onpipe']['page'], f['onpipe']['stack'])].append(f)
+    for grp in stacks.values():
+        branch_sizes = {f.get('size2') for f in grp if f['kind'] in ('tee', 'cross') and f.get('size2')
+                        and f['size2'] != f['size']}
+        for f in grp:
+            if f['kind'] not in ('tee', 'cross') and f['size'] in branch_sizes:
+                f['onpipe']['branch'] = True
     return fits
 
 
@@ -435,7 +619,7 @@ def zones(info, fits, page, pt_per_ft, sets, settings):
         cfg = settings.get('lines', {}).get(f['line']) or {}
         tset = sets.get(cfg.get('set'))
         legs, _, _ = _legs(f)
-        both, sided = 0.0, {}
+        both, sided, branch_L = 0.0, {}, 0.0
         for size, kind, key, n in legs:
             if kind in ('tee_run', 'reducer_small') and not (tset and tset['data'].get(kind)):
                 continue
@@ -444,8 +628,16 @@ def zones(info, fits, page, pt_per_ft, sets, settings):
                 continue
             if f['kind'] == 'reducer' and kind in ('reducer', 'reducer_small'):
                 sided[kind] = L
+            elif kind == 'tee' and f['kind'] in ('tee', 'cross'):
+                branch_L = max(branch_L, L)
             else:
                 both = max(both, L)
+        if branch_L:
+            R = branch_L * pt_per_ft
+            dist = net.dist_from(p['seg'], p['t'], R, branch=True)
+            cover[tuple(p['rgb'])] += net.covered(p['seg'], p['t'], dist, R, src_r=0.5)
+            if not both and not dist:
+                both = branch_L          # branch not found on the drawing: shade around the tee instead
         net_fits = [g for g in on if tuple(g['onpipe']['rgb']) == tuple(p['rgb'])]
         if sided:
             big = max(f['size'], f.get('size2') or f['size'], key=float)
@@ -459,7 +651,12 @@ def zones(info, fits, page, pt_per_ft, sets, settings):
                         cover[tuple(p['rgb'])] += net.covered(p['seg'], p['t'], dist, R, side=sd)
             else:
                 both = max(both, *sided.values())
-        if both:
+        if both and p.get('branch'):
+            # on the tee's branch (hydrant lateral): shade into the branch only
+            R = both * pt_per_ft
+            dist = net.dist_from(p['seg'], p['t'], R, branch=True)
+            cover[tuple(p['rgb'])] += net.covered(p['seg'], p['t'], dist, R, src_r=0.5)
+        elif both:
             R = both * pt_per_ft
             dist = net.dist_from(p['seg'], p['t'], R)
             cover[tuple(p['rgb'])] += net.covered(p['seg'], p['t'], dist, R)

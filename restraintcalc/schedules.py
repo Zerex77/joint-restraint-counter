@@ -110,6 +110,24 @@ def to_fits(tbl, page, sheet):
             if m:
                 lens[len(m.group(1))] += 1
     int_len = lens.most_common(1)[0][0] if lens else None
+    # structure numbers mostly count up by one: repair one that breaks the run (1352 between 131 and 133)
+    nos = {}
+    for i in body:
+        n = (rows[i][cols['no']] or '').strip() if 'no' in cols else ''
+        nos[i] = int(n) if n.isdigit() else None
+    for k, i in enumerate(body):
+        prv = nos.get(body[k - 1]) if k > 0 else None
+        nxt = nos.get(body[k + 1]) if k + 1 < len(body) else None
+        cur = nos[i]
+        want = prv + 1 if prv is not None else (nxt - 1 if nxt is not None else None)
+        if want is None or cur == want:
+            continue
+        ok_seq = prv is not None and nxt is not None and nxt - prv == 2
+        s_cur = str(cur) if cur is not None else ''
+        drop_one = any(s_cur[:j] + s_cur[j + 1:] == str(want) for j in range(len(s_cur)))
+        if ok_seq or (drop_one and (prv is None or nxt is None or nxt > prv)):
+            rows[i][cols['no']] = str(want)
+            nos[i] = want
     out = []
     rb = tbl['row_boxes']
     sched = dict(key=f"{page}:{round(rb[0][0])}:{round(rb[0][1])}", hdr=list(rb[hdr_i]),

@@ -300,7 +300,8 @@ class Session:
                 continue
             self.progress(n, len(pages), f"Finding the fittings on the drawn pipes: page {i + 1}")
             try:
-                self.pipe_pages[i] = pipes.analyze_page(self.plan.doc, i)
+                known = {f['ref'].split('|')[1] for f in self.fits if f.get('ref')}
+                self.pipe_pages[i] = pipes.analyze_page(self.plan.doc, i, known)
             except Cancelled:
                 raise
             except Exception:
