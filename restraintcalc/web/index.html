@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Joint Restraint Counter</title>
+<style>
+:root{--ink:#1d2733;--mute:#5f6b7a;--line:#d6dce4;--bg:#f4f6f9;--card:#fff;--acc:#1f5fa8;--acc2:#e8f0fa;--warn:#a35a00;--warnbg:#fff4e0;--bad:#b42318;--ok:#18794e}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+header{display:flex;align-items:center;gap:14px;padding:12px 22px;background:#16324f;color:#fff;position:sticky;top:0;z-index:5}
+header h1{font-size:17px;margin:0;font-weight:600;letter-spacing:.2px}
+header .file{opacity:.85;font-size:13px}
+header .sp{flex:1}
+button,.btn{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);padding:6px 12px;border-radius:6px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button.primary,.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+header button{background:transparent;color:#fff;border-color:#5b7a99}
+header button.primary{background:#fff;color:#16324f;border-color:#fff}
+main{max-width:1500px;margin:0 auto;padding:18px 22px 60px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin-bottom:18px}
+.card h2{font-size:16px;margin:0 0 4px}
+.card .sub{color:var(--mute);margin:0 0 12px}
+.step{display:inline-block;width:22px;height:22px;border-radius:50%;background:var(--acc);color:#fff;text-align:center;font-size:12px;line-height:22px;margin-right:8px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+input[type=text],input[type=number],select{font:inherit;padding:4px 6px;border:1px solid var(--line);border-radius:5px;background:#fff}
+input.pages{width:140px}
+table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid #e7ebf0;padding:4px 6px;text-align:left;vertical-align:middle}
+th{font-size:12px;color:var(--mute);font-weight:600;background:#fafbfc;position:sticky;top:0}
+td.n,th.n{text-align:right}
+.grid input{width:64px;text-align:right}
+.grid td:first-child{font-weight:600}
+.sets{display:grid;grid-template-columns:minmax(420px,1fr) minmax(320px,1fr);gap:18px}
+.setbox{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;overflow:auto}
+.setbox h3{margin:0 0 8px;font-size:14px;display:flex;gap:8px;align-items:center}
+.src img{max-width:100%;border:1px solid var(--line);border-radius:6px;display:block;margin-bottom:6px}
+.src .cap{color:var(--mute);font-size:12px;margin-bottom:12px}
+.note{background:var(--warnbg);color:var(--warn);border-radius:6px;padding:8px 10px;margin:8px 0;font-size:13px}
+.empty{color:var(--mute);padding:20px;text-align:center;border:1px dashed var(--line);border-radius:8px}
+.fitwrap{display:grid;grid-template-columns:1fr 360px;gap:16px}
+.fits{max-height:560px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+.fits td{font-size:13px}
+.fits tr.off td{color:#98a2b0}
+.fits tr.sel td{background:var(--acc2)}
+.fits input[type=text]{width:46px}
+.fits input[type=number]{width:48px}
+.fits select{max-width:150px}
+.flag{color:var(--warn);font-size:12px}
+.soft{color:#8a94a3;font-size:11px;font-style:italic}
+.callout{font-family:Consolas,monospace;font-size:12px;white-space:pre-wrap;color:var(--mute);max-width:240px}
+.preview{border:1px solid var(--line);border-radius:8px;padding:10px;position:sticky;top:70px;align-self:start}
+.preview img{max-width:100%;border-radius:4px}
+.tabs{display:flex;gap:6px;margin:8px 0}
+.tabs button.on{background:var(--acc2);border-color:var(--acc);color:var(--acc)}
+.res{display:grid;grid-template-columns:360px 1fr;gap:20px}
+.big{font-size:26px;font-weight:700}
+.kpis{display:flex;gap:22px;margin:6px 0 14px}
+.kpis div span{display:block;color:var(--mute);font-size:12px}
+tr.tot td{font-weight:700;background:#f2f5f9}
+#bar{height:3px;background:var(--acc);width:0;transition:width .3s;position:fixed;top:0;left:0;z-index:9}
+#status{color:var(--mute);margin-left:10px}
+.drop{border:2px dashed #9fb3c8;border-radius:12px;padding:50px;text-align:center;background:#fff;color:var(--mute)}
+.drop.hot{border-color:var(--acc);background:var(--acc2)}
+.drop b{color:var(--ink);font-size:16px}
+.err{background:#fde8e7;color:var(--bad);padding:8px 12px;border-radius:6px;margin-bottom:12px;display:none}
+.hide{display:none}
+small.m{color:var(--mute)}
+</style>
+</head>
+<body>
+<div id="bar"></div>
+<header>
+  <h1>Joint Restraint Counter</h1>
+  <span class="file" id="fname"></span>
+  <span class="sp"></span>
+  <button onclick="pick()">Open plan set PDF</button>
+  <button onclick="loadProj()">Open saved count</button>
+  <button onclick="location.href='/api/project'" class="needpdf">Save count</button>
+  <button class="primary needpdf" onclick="location.href='/api/excel'">Download Excel</button>
+  <input type="file" id="file" accept=".pdf" class="hide">
+  <input type="file" id="pfile" accept=".json" class="hide">
+</header>
+<main>
+  <div class="err" id="err"></div>
+  <div id="start" class="drop" ondragover="event.preventDefault();this.classList.add('hot')" ondragleave="this.classList.remove('hot')" ondrop="dropped(event)">
+    <b>Drop a plan set PDF here</b><br><br>or <button class="primary" onclick="pick()">choose a PDF</button><br><br>
+    The tool finds the utility department's restrained joint table, reads the fitting callouts on the utility
+    sheets, and counts joint restraints for each line and size. Everything stays on this computer.
+  </div>
+  <div id="work" class="hide">
+    <section class="card">
+      <h2><span class="step">1</span>Restrained joint table</h2>
+      <p class="sub">Minimum restrained length (ft) for each fitting and pipe size, as read from the plans. Check it against the picture and fix any cell; changes recount right away.</p>
+      <div class="row" style="margin-bottom:10px">Table on PDF page(s) <input class="pages" id="tpages" type="text"> <button onclick="rereadTables()">Re-read table</button>
+        <button onclick="newSet()">Add a table by hand</button><span id="status"></span></div>
+      <div id="setnotes"></div>
+      <div class="sets"><div id="sets"></div><div class="src" id="srcs"></div></div>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">2</span>Fittings found on the utility sheets</h2>
+      <p class="sub">Each fitting callout the tool read. Uncheck anything that shouldn't count, fix sizes, line or quantity, or add fittings it missed. Click a row to see the callout on the sheet.</p>
+      <div class="row">Sheets to read, PDF page(s) <input class="pages" id="spages" type="text" style="width:200px"> <button onclick="rescan()">Re-read callouts</button>
+        <span class="sp" style="flex:1"></span>
+        <div class="tabs" id="ftabs"></div></div>
+      <div id="lwnote"></div>
+      <div class="fitwrap">
+        <div class="fits"><table id="fits"></table></div>
+        <div class="preview" id="prev"><small class="m">Click a fitting to see where it is on the sheet.</small></div>
+      </div>
+      <details style="margin-top:10px"><summary>Add a fitting by hand</summary>
+        <div class="row" style="margin-top:8px">
+          Page <input type="number" id="a_page" value="1" style="width:60px">
+          Station <input type="text" id="a_sta" style="width:90px">
+          Line <select id="a_line"></select>
+          Fitting <select id="a_kind"></select>
+          Size <input type="text" id="a_size" style="width:50px" placeholder='8'>
+          x <input type="text" id="a_size2" style="width:50px" placeholder="(tee/red.)">
+          Qty <input type="number" id="a_qty" value="1" style="width:55px">
+          <button class="primary" onclick="addFit()">Add</button>
+        </div></details>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">3</span>Restraint quantities</h2>
+      <div class="res">
+        <div>
+          <p class="sub" style="margin-bottom:6px"><b>How pipe joints are counted</b></p>
+          <label><input type="radio" name="method" value="conservative" onchange="setMethod(this.value)"> Conservative: ceil(L / pipe length) per leg</label><br>
+          <label><input type="radio" name="method" value="strict" onchange="setMethod(this.value)"> Strict: only bells closer than L to the fitting</label>
+          <p class="sub" style="margin:14px 0 6px"><b>Each utility line</b></p>
+          <table id="lines"></table>
+          <p class="sub" style="margin-top:14px;font-size:12px">Fitting joint restraints are one per fitting joint (bend 2, tee 3, valve 2, plug 1, reducer 2). Pipe joint restraints are the bells inside the restrained length on each leg. Overlapping restrained lengths of fittings close together aren't netted out, so the count runs a little high there.</p>
+        </div>
+        <div>
+          <div class="kpis" id="kpis"></div>
+          <div id="missing"></div>
+          <table id="summary"></table>
+          <details style="margin-top:12px"><summary>How each fitting was counted</summary><div style="max-height:420px;overflow:auto"><table id="detail"></table></div></details>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+let S=null, sel=null, ftab='all';
+const soft=x=>/^line type taken|^tapping valve/.test(x);
+const hard=f=>f.flags.filter(x=>!soft(x));
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function err(m){const e=$('err');e.textContent=m||'';e.style.display=m?'block':'none'}
+async function api(path,body){
+  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+  const d=await r.json(); if(!r.ok){err(d.error);throw new Error(d.error)} err(''); return d;
+}
+function pick(){$('file').click()}
+$('file').onchange=e=>{if(e.target.files[0])upload(e.target.files[0])};
+function dropped(e){e.preventDefault();e.currentTarget.classList.remove('hot');const f=e.dataTransfer.files[0];if(f)upload(f)}
+async function upload(f){
+  err(''); $('status').textContent='';
+  await fetch('/api/upload',{method:'POST',headers:{'X-Filename':f.name},body:f}).then(async r=>{if(!r.ok)err((await r.json()).error)});
+  watch();
+}
+function loadProj(){$('pfile').click()}
+$('pfile').onchange=async e=>{const f=e.target.files[0]; if(!f)return; S=await api('/api/project',JSON.parse(await f.text())); render()}
+async function watch(){
+  const bar=$('bar');
+  for(;;){
+    const j=await (await fetch('/api/job')).json();
+    bar.style.width=(j.running?Math.max(5,j.frac*100):0)+'%';
+    $('status').textContent=j.running?j.msg:'';
+    if(!j.running){ if(j.error)err(j.error); break }
+    $('start').classList.add('hide'); $('work').classList.remove('hide');
+    await new Promise(r=>setTimeout(r,400));
+  }
+  S=await (await fetch('/api/state')).json(); render();
+}
+function render(){
+  if(!S||!S.npages){return}
+  $('start').classList.add('hide'); $('work').classList.remove('hide');
+  $('fname').textContent=S.file+'.pdf  ('+S.npages+' pages)';
+  $('tpages').value=S.table_pages; $('spages').value=S.scan_pages;
+  renderSets(); renderFits(); renderResults();
+}
+/* ---------------- tables */
+function kindLabel(k){return (S.kinds.find(x=>x[0]==k)||[k,k])[1]}
+function sortKeys(a,b){const f=s=>s.split('x').map(Number);const A=f(a),B=f(b);return A[0]-B[0]||(A[1]||0)-(B[1]||0)}
+function renderSets(){
+  const notes=[];
+  if(!S.sets.length) notes.push('No restrained joint table was found. Enter the page it is on and click Re-read table, or add a table by hand.');
+  S.set_notes.forEach(n=>notes.push(n));
+  $('setnotes').innerHTML=notes.map(n=>`<div class="note">${esc(n)}</div>`).join('');
+  $('sets').innerHTML=S.sets.map((s,si)=>{
+    const kinds=S.kinds.map(k=>k[0]).filter(k=>s.data[k]);
+    const keys=[...new Set(kinds.flatMap(k=>Object.keys(s.data[k])))].sort(sortKeys);
+    const add=S.kinds.filter(k=>!s.data[k[0]]).map(k=>`<option value="${k[0]}">${esc(k[1])}</option>`).join('');
+    return `<div class="setbox" data-si="${si}"><h3>${esc(s.name)} <small class="m">${s.sources.length?'from '+esc(s.sources.join(', ')):''}</small>
+      <span style="flex:1"></span><button onclick="delSet(${si})" title="Remove this table">Remove</button></h3>
+      <table class="grid"><tr><th>Size (in)</th>${kinds.map(k=>`<th class="n">${esc(kindLabel(k))}</th>`).join('')}</tr>
+      ${keys.map(key=>`<tr><td>${esc(key)}"</td>${kinds.map(k=>`<td class="n"><input type="text" data-k="${k}" data-key="${esc(key)}" value="${s.data[k][key]??''}" onchange="saveSet(${si})"></td>`).join('')}</tr>`).join('')}
+      </table>
+      <div class="row" style="margin-top:8px">
+        <input type="text" placeholder='size e.g. 8 or 8x6' style="width:130px" id="nk${si}"> <button onclick="addRow(${si})">Add size</button>
+        ${add?`<select id="nc${si}">${add}</select> <button onclick="addCol(${si})">Add column</button>`:''}
+      </div></div>`}).join('') || '';
+  $('srcs').innerHTML=S.tables.map(t=>{const b=t.bbox;const q=`p=${t.page}&dpi=110&x0=${b[0]-15}&y0=${b[1]-45}&x1=${b[2]+15}&y1=${b[3]+10}`;
+    return `<img src="/api/page?${q}" alt="table"><div class="cap">${esc(t.id)}: ${esc(t.title||'(no title)')} &middot; page ${t.page}${t.material?' &middot; '+t.material:''}</div>`}).join('');
+}
+function gridData(si){
+  const box=document.querySelector(`.setbox[data-si="${si}"]`), data={};
+  box.querySelectorAll('input[data-k]').forEach(i=>{(data[i.dataset.k] ||= {})[i.dataset.key]=i.value.trim()===''?null:i.value.trim()});
+  return data;
+}
+async function saveSet(si,extra){
+  const s=S.sets[si]; const data=gridData(si);
+  if(extra) extra(data);
+  for(const k in data) for(const key in data[k]) if(data[k][key]!==null && isNaN(+data[k][key])){err(`"${data[k][key]}" isn't a number`);return}
+  S=await api('/api/set',{id:s.id,name:s.name,material:s.material,data}); render();
+}
+function addRow(si){const key=$('nk'+si).value.trim().replace(/["\s]/g,''); if(!key)return;
+  saveSet(si,d=>{const ks=Object.keys(d); if(!ks.length){err('Add a column first.');return} (d[ks[0]] ||= {})[key] ??= 0})}
+function addCol(si){const k=$('nc'+si).value; const d=S.sets[si].data; const keys=[...new Set(Object.values(d).flatMap(o=>Object.keys(o)))];
+  saveSet(si,data=>{data[k]={}; (keys.length?keys:['8']).forEach(key=>data[k][key]=0)})}
+async function delSet(si){if(!confirm('Remove '+S.sets[si].name+'?'))return; S=await api('/api/delset',{id:S.sets[si].id}); render()}
+async function newSet(){const name=prompt('Name for this table (e.g. PVC table):','PVC table'); if(!name)return;
+  S=await api('/api/set',{id:name,name,material:/DIP|DUCTILE/i.test(name)?'DIP':(/PVC/i.test(name)?'PVC':''),data:{bend90:{'8':0}}}); render()}
+async function rereadTables(){await api('/api/tables',{pages:$('tpages').value}); watch()}
+async function rescan(){await api('/api/scan',{pages:$('spages').value}); watch()}
+/* ---------------- fittings */
+function fitLabel(k){return (S.fit_kinds.find(x=>x[0]==k)||[k,k])[1]}
+function renderFits(){
+  const n={all:S.fits.length,on:S.fits.filter(f=>f.include).length,off:S.fits.filter(f=>!f.include).length,flag:S.fits.filter(f=>hard(f).length).length};
+  $('ftabs').innerHTML=[['all','All'],['on','Counted'],['off','Not counted'],['flag','Flagged']].map(([k,l])=>`<button class="${ftab==k?'on':''}" onclick="ftab='${k}';renderFits()">${l} (${n[k]})</button>`).join('');
+  $('lwnote').innerHTML=S.linework_pages?`<div class="note">Pages ${esc(S.linework_pages)} have almost no readable text (CAD text plotted as lines), so callouts there can't be read. Add those fittings by hand, or re-plot the PDF with text as text.</div>`:'';
+  const lineOpts=v=>S.line_types.map(l=>`<option ${l==v?'selected':''}>${esc(l)}</option>`).join('');
+  const kindOpts=v=>S.fit_kinds.map(([k,l])=>`<option value="${k}" ${k==v?'selected':''}>${esc(l)}</option>`).join('');
+  const rows=S.fits.filter(f=>ftab=='all'||(ftab=='on'&&f.include)||(ftab=='off'&&!f.include)||(ftab=='flag'&&hard(f).length));
+  $('fits').innerHTML=`<tr><th></th><th>#</th><th>Sheet</th><th>Station</th><th>Line</th><th>Fitting</th><th>Size</th><th>x Size</th><th>Qty</th><th>Callout / flags</th></tr>`+
+   rows.map(f=>`<tr class="${f.include?'':'off'} ${sel==f.id?'sel':''}" onclick="show(${f.id})">
+    <td><input type="checkbox" ${f.include?'checked':''} onclick="event.stopPropagation()" onchange="upd(${f.id},{include:this.checked})"></td>
+    <td>${f.id}</td><td>${esc(f.sheet||'')} <small class="m">p${f.page+1}</small></td><td>${esc(f.station)}</td>
+    <td><select onchange="upd(${f.id},{line:this.value})">${lineOpts(f.line)}</select></td>
+    <td><select onchange="upd(${f.id},{kind:this.value})">${kindOpts(f.kind)}</select></td>
+    <td><input type="text" value="${esc(f.size||'')}" onchange="upd(${f.id},{size:this.value})"></td>
+    <td><input type="text" value="${esc(f.size2||'')}" onchange="upd(${f.id},{size2:this.value})"></td>
+    <td><input type="number" min="0" value="${f.qty}" onchange="upd(${f.id},{qty:this.value})"></td>
+    <td><div class="callout">${esc(f.clause||f.text)}</div>${f.flags.map(x=>soft(x)?`<div class="soft">${esc(x)}</div>`:`<div class="flag">&#9888; ${esc(x)}</div>`).join('')}</td></tr>`).join('')
+   + (rows.length?'':`<tr><td colspan="10"><div class="empty">Nothing here.</div></td></tr>`);
+  $('a_line').innerHTML=lineOpts('Water main'); $('a_kind').innerHTML=kindOpts('bend45');
+}
+async function upd(id,ch){S=await api('/api/fit',Object.assign({id},ch)); render()}
+function show(id){
+  sel=id; const f=S.fits.find(x=>x.id==id); renderFits();
+  if(!f.bbox){$('prev').innerHTML='<small class="m">Added by hand, no callout on the sheet.</small>';return}
+  const b=f.bbox, pad=Math.max(90,(b[2]-b[0])*0.8,(b[3]-b[1])*1.2), cx=(b[0]+b[2])/2, cy=(b[1]+b[3])/2;
+  const q=`p=${f.page+1}&dpi=160&x0=${cx-pad*1.4}&y0=${cy-pad}&x1=${cx+pad*1.4}&y1=${cy+pad}&bx0=${b[0]}&by0=${b[1]}&bx1=${b[2]}&by1=${b[3]}`;
+  $('prev').innerHTML=`<div style="margin-bottom:6px"><b>#${f.id}</b> ${esc(f.sheet||'')} (PDF page ${f.page+1}) ${esc(f.station)}</div>
+    <img src="/api/page?${q}"><div class="callout" style="margin-top:6px;max-width:none">${esc(f.text)}</div>
+    <div style="margin-top:8px"><a href="#" onclick="fullPage(${f.page+1},'${b.join(',')}');return false">Open the whole sheet</a></div>`;
+}
+function fullPage(p,b){const [a,c,d,e]=b.split(',');window.open(`/api/page?p=${p}&dpi=110&bx0=${a}&by0=${c}&bx1=${d}&by1=${e}`,'_blank')}
+async function addFit(){
+  S=await api('/api/addfit',{page:$('a_page').value,station:$('a_sta').value,line:$('a_line').value,kind:$('a_kind').value,
+    size:$('a_size').value,size2:$('a_size2').value,qty:$('a_qty').value}); render();
+}
+/* ---------------- results */
+async function setMethod(m){S=await api('/api/settings',{method:m}); render()}
+async function setLine(line,ch){S=await api('/api/settings',{lines:{[line]:ch}}); render()}
+function renderResults(){
+  document.querySelectorAll('input[name=method]').forEach(r=>r.checked=r.value==S.settings.method);
+  const lines=Object.keys(S.settings.lines);
+  $('lines').innerHTML=`<tr><th>Line</th><th>Table</th><th class="n">Pipe length (ft)</th></tr>`+lines.map(l=>{const c=S.settings.lines[l];
+    return `<tr><td>${esc(l)}</td><td><select onchange="setLine('${esc(l)}',{set:this.value})">${S.sets.map(s=>`<option value="${esc(s.id)}" ${s.id==c.set?'selected':''}>${esc(s.name)}</option>`).join('')||'<option>(no table)</option>'}</select></td>
+    <td class="n"><input type="number" style="width:60px" value="${c.joint_len}" onchange="setLine('${esc(l)}',{joint_len:this.value})"></td></tr>`}).join('');
+  const R=S.result; if(!R)return; const t=R.totals;
+  $('kpis').innerHTML=`<div><span>Total restraints</span><b class="big">${t.total}</b></div><div><span>Fitting (MJ) restraints</span><b class="big">${t.mj}</b></div><div><span>Pipe joint restraints</span><b class="big">${t.bell}</b></div><div><span>Restrained pipe</span><b class="big">${Math.round(t.lf).toLocaleString()} LF</b></div>`;
+  $('missing').innerHTML=R.missing.length?`<div class="note">No table value for: ${esc(R.missing.join(', '))}. Their fitting joints are counted but not the pipe joints. Add the value in step 1.</div>`:'';
+  $('summary').innerHTML=`<tr><th>Utility line</th><th>Size</th><th class="n">Fitting joint restraints (EA)</th><th class="n">Pipe joint restraints (EA)</th><th class="n">Total (EA)</th><th class="n">Restrained pipe (LF)</th></tr>`+
+    R.summary.map(r=>`<tr><td>${esc(r.line)}</td><td>${esc(r.size)}"</td><td class="n">${r.mj}</td><td class="n">${r.bell}</td><td class="n"><b>${r.total}</b></td><td class="n">${r.lf}</td></tr>`).join('')+
+    `<tr class="tot"><td>Total</td><td></td><td class="n">${t.mj}</td><td class="n">${t.bell}</td><td class="n">${t.total}</td><td class="n">${t.lf}</td></tr>`;
+  $('detail').innerHTML=`<tr><th>#</th><th>Line</th><th>Fitting</th><th class="n">Qty</th><th>Table</th><th>Restrained legs</th><th class="n">Fitting</th><th class="n">Pipe</th><th>Notes</th></tr>`+
+    R.detail.map(d=>`<tr><td>${d.id}</td><td>${esc(d.line)}</td><td>${esc(d.fitting)}</td><td class="n">${d.qty}</td><td>${esc(d.table)}</td><td>${esc(d.legs)}</td><td class="n">${d.mj}</td><td class="n">${d.bell}</td><td class="flag">${esc(d.notes)}</td></tr>`).join('');
+}
+fetch('/api/state').then(r=>r.json()).then(d=>{S=d; if(d.job&&d.job.running)watch(); else render()});
+</script>
+</body>
+</html>

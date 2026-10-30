@@ -1,0 +1,63 @@
+name: Build Windows exe
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: python -m pip install -r requirements.txt
+      - name: Test on the sample plan set (source)
+        run: python tests/check_sample.py
+      - name: Build
+        run: >
+          pyinstaller --noconfirm --onefile --name JointRestraintCounter
+          --add-data "restraintcalc/web;web"
+          --collect-all pypdfium2 --collect-all pypdfium2_raw --collect-data pdfminer
+          run_app.py
+      - name: Test the exe starts and reads the sample plans
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\JointRestraintCounter.exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 3
+            try {
+              $page = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8775/
+              if ($page.Content -match 'Joint Restraint Counter') { $ok = $true; break }
+            } catch { }
+          }
+          if ($ok) {
+            $bytes = [System.IO.File]::ReadAllBytes("$PWD\tests\sample_plans.pdf")
+            Invoke-WebRequest -UseBasicParsing -Method Post -Uri http://127.0.0.1:8775/api/upload -Headers @{ 'X-Filename' = 'sample_plans.pdf' } -Body $bytes | Out-Null
+            $ok = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Seconds 2
+              $job = Invoke-RestMethod http://127.0.0.1:8775/api/job
+              if (-not $job.running) { break }
+            }
+            $st = Invoke-RestMethod http://127.0.0.1:8775/api/state
+            Write-Output "Total restraints: $($st.result.totals.total)"
+            if ($st.result.totals.total -eq 86) { $ok = $true }
+          }
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok) { Write-Error "exe did not count the sample plans correctly"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JointRestraintCounter-windows
+          path: dist/JointRestraintCounter.exe
+      - name: Publish as a release (Releases page download)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v1.0.${{ github.run_number }}"
+          gh release create $tag dist/JointRestraintCounter.exe --title "Joint Restraint Counter $tag" --notes "Download JointRestraintCounter.exe below and double-click it. See README for how to use it."

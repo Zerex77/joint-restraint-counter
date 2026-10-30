@@ -1,0 +1,273 @@
+"""Reading text from plan PDFs: words (with rotation), lines and callout blocks.
+
+Coordinates are PDF points with the origin at the top-left of the page as displayed,
+y increasing downward (pdfplumber's convention).
+"""
+import collections
+import math
+import threading
+
+import pdfplumber
+import pypdfium2 as pdfium
+
+PDFIUM_LOCK = threading.RLock()
+
+
+class Word:
+    __slots__ = ('t', 'x0', 'x1', 'y0', 'y1', 'ang', 'size', 's0', 's1', 'p', 'u')
+
+    def __init__(self, **k):
+        for a in self.__slots__:
+            setattr(self, a, k.get(a))
+
+    @property
+    def cx(self):
+        return (self.x0 + self.x1) / 2
+
+    @property
+    def cy(self):
+        return (self.y0 + self.y1) / 2
+
+    def __repr__(self):
+        return f"Word({self.t!r} {self.cx:.0f},{self.cy:.0f} a{self.ang})"
+
+
+def build_words(chars):
+    """Group characters into words, handling rotated text."""
+    items = []
+    for c in chars:
+        txt = c.get('text', '')
+        if not txt or (not txt.strip() and txt != ' '):
+            continue
+        a, b = c['matrix'][0], c['matrix'][1]
+        n = math.hypot(a, b)
+        if n == 0:
+            continue
+        u = (a / n, -b / n)
+        ang = int(round(math.degrees(math.atan2(u[1], u[0])))) % 360
+        corners = [(c['x0'], c['top']), (c['x1'], c['top']), (c['x0'], c['bottom']), (c['x1'], c['bottom'])]
+        ss = [x * u[0] + y * u[1] for x, y in corners]
+        v = (-u[1], u[0])
+        ps = [x * v[0] + y * v[1] for x, y in corners]
+        size = max(ps) - min(ps) if abs(u[0]) < 0.99 and abs(u[1]) < 0.99 else (
+            (c['bottom'] - c['top']) if abs(u[0]) > 0.5 else (c['x1'] - c['x0']))
+        items.append(dict(t=txt, c=c, u=u, ang=ang, s0=min(ss), s1=max(ss),
+                          p=(min(ps) + max(ps)) / 2, size=max(size, 1.0)))
+    groups = collections.defaultdict(list)
+    for it in items:
+        groups[it['ang']].append(it)
+    out = []
+    for ang, its in groups.items():
+        its.sort(key=lambda i: i['p'])
+        lines, cur = [], []
+        for it in its:
+            if cur and it['p'] - cur[-1]['p'] > 0.3 * it['size']:
+                lines.append(cur)
+                cur = []
+            cur.append(it)
+        if cur:
+            lines.append(cur)
+        for ln in lines:
+            ln.sort(key=lambda i: i['s0'])
+            w = []
+            for it in ln:
+                if it['t'] == ' ':
+                    if w:
+                        out.append(_mkword(w))
+                    w = []
+                    continue
+                if w and it['s0'] - w[-1]['s1'] > 0.25 * it['size']:
+                    out.append(_mkword(w))
+                    w = []
+                w.append(it)
+            if w:
+                out.append(_mkword(w))
+    return [w for w in out if w.t.strip()]
+
+
+def _mkword(its):
+    cs = [i['c'] for i in its]
+    return Word(t=''.join(i['t'] for i in its).strip(),
+                x0=min(c['x0'] for c in cs), x1=max(c['x1'] for c in cs),
+                y0=min(c['top'] for c in cs), y1=max(c['bottom'] for c in cs),
+                ang=its[0]['ang'], size=sorted(i['size'] for i in its)[len(its) // 2],
+                s0=its[0]['s0'], s1=its[-1]['s1'], p=sum(i['p'] for i in its) / len(its), u=its[0]['u'])
+
+
+class Line:
+    def __init__(self, words):
+        self.words = sorted(words, key=lambda w: w.s0)
+        self.ang = self.words[0].ang
+        self.size = sorted(w.size for w in words)[len(words) // 2]
+        self.s0 = min(w.s0 for w in words)
+        self.s1 = max(w.s1 for w in words)
+        self.p = sum(w.p for w in words) / len(words)
+        self.text = ' '.join(w.t for w in self.words)
+        self.x0 = min(w.x0 for w in words)
+        self.x1 = max(w.x1 for w in words)
+        self.y0 = min(w.y0 for w in words)
+        self.y1 = max(w.y1 for w in words)
+
+
+def build_lines(words, gap=1.6):
+    """Words on the same baseline that are close together along the text direction."""
+    groups = collections.defaultdict(list)
+    for w in words:
+        groups[w.ang].append(w)
+    lines = []
+    for ang, ws in groups.items():
+        ws.sort(key=lambda w: (round(w.p / max(0.5 * w.size, 0.5)), w.s0))
+        ws.sort(key=lambda w: w.p)
+        rows, cur = [], []
+        for w in ws:
+            if cur and abs(w.p - cur[-1].p) > 0.35 * w.size:
+                rows.append(cur)
+                cur = []
+            cur.append(w)
+        if cur:
+            rows.append(cur)
+        for r in rows:
+            r.sort(key=lambda w: w.s0)
+            seg = [r[0]]
+            for w in r[1:]:
+                if w.s0 - seg[-1].s1 > gap * w.size:
+                    lines.append(Line(seg))
+                    seg = []
+                seg.append(w)
+            lines.append(Line(seg))
+    return lines
+
+
+class Block:
+    def __init__(self, lines):
+        self.lines = sorted(lines, key=lambda l: l.p)
+        self.ang = self.lines[0].ang
+        self.text = '\n'.join(l.text for l in self.lines)
+        self.x0 = min(l.x0 for l in lines)
+        self.x1 = max(l.x1 for l in lines)
+        self.y0 = min(l.y0 for l in lines)
+        self.y1 = max(l.y1 for l in lines)
+
+    @property
+    def cx(self):
+        return (self.x0 + self.x1) / 2
+
+    @property
+    def cy(self):
+        return (self.y0 + self.y1) / 2
+
+
+def build_blocks(lines, vgap=1.0):
+    """Stack lines into callout blocks: same rotation, next line within about a line
+    spacing, and overlapping along the text direction."""
+    n = len(lines)
+    parent = list(range(n))
+
+    def f(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    by_ang = collections.defaultdict(list)
+    for i, l in enumerate(lines):
+        by_ang[l.ang].append(i)
+    for ang, idx in by_ang.items():
+        idx.sort(key=lambda i: lines[i].p)
+        for k, i in enumerate(idx):
+            a = lines[i]
+            for j in idx[k + 1:]:
+                b = lines[j]
+                d = b.p - a.p
+                if d > (1.0 + vgap) * max(a.size, b.size) + 0.5 * a.size:
+                    break
+                if d < 0.3 * a.size:
+                    continue
+                ov = min(a.s1, b.s1) - max(a.s0, b.s0)
+                if ov > -0.5 * a.size and abs(a.size - b.size) < 0.35 * max(a.size, b.size):
+                    ra, rb = f(i), f(j)
+                    if ra != rb:
+                        parent[ra] = rb
+    groups = collections.defaultdict(list)
+    for i in range(n):
+        groups[f(i)].append(lines[i])
+    return [Block(v) for v in groups.values()]
+
+
+class PlanPDF:
+    """An open plan set. Words per page are read on demand and cached."""
+
+    def __init__(self, path):
+        self.path = path
+        self.pdf = pdfplumber.open(path)
+        self.npages = len(self.pdf.pages)
+        self._words = {}
+        self._lock = threading.RLock()
+        with PDFIUM_LOCK:
+            self.doc = pdfium.PdfDocument(path)
+
+    def page(self, i):
+        return self.pdf.pages[i]
+
+    def size(self, i):
+        p = self.pdf.pages[i]
+        return float(p.width), float(p.height)
+
+    def words(self, i):
+        with self._lock:
+            if i not in self._words:
+                p = self.pdf.pages[i]
+                try:
+                    chars = p.chars
+                except Exception:
+                    chars = []
+                self._words[i] = build_words(chars)
+                p.flush_cache() if hasattr(p, 'flush_cache') else None
+            return self._words[i]
+
+    def page_text_upper(self, i):
+        return ' '.join(w.t for w in self.words(i)).upper()
+
+    def has_linework_text(self, i):
+        """True when a page has lots of drawing but almost no real text: AutoCAD SHX
+        text exported as linework, which this tool can't read."""
+        if len(self.words(i)) >= 40:
+            return False
+        p = self.pdf.pages[i]
+        try:
+            n = len(p.curves) + len(p.lines)
+        except Exception:
+            n = 0
+        return n > 2000
+
+    def render(self, i, dpi=100, crop=None, box=None):
+        """JPEG bytes of a page (optionally a crop box x0,y0,x1,y1 in points)."""
+        import io
+        with PDFIUM_LOCK:
+            pg = self.doc[i]
+            scale = dpi / 72.0
+            img = pg.render(scale=scale).to_pil()
+        if box:
+            from PIL import ImageDraw
+            img = img.convert('RGB')
+            d = ImageDraw.Draw(img)
+            bx = [v * scale for v in box]
+            pad = 4 * scale
+            d.rectangle([bx[0] - pad, bx[1] - pad, bx[2] + pad, bx[3] + pad], outline=(220, 40, 40), width=max(2, int(scale)))
+        if crop:
+            x0, y0, x1, y1 = crop
+            img = img.crop((max(0, int(x0 * scale)), max(0, int(y0 * scale)),
+                            min(img.width, int(x1 * scale)), min(img.height, int(y1 * scale))))
+        buf = io.BytesIO()
+        img.convert('RGB').save(buf, 'JPEG', quality=85)
+        return buf.getvalue()
+
+    def close(self):
+        try:
+            self.pdf.close()
+        except Exception:
+            pass
+        with PDFIUM_LOCK:
+            try:
+                self.doc.close()
+            except Exception:
+                pass

@@ -1,0 +1,65 @@
+# Joint Restraint Counter
+
+Reads the utility department's **Restrained Joint Table** from a civil plan set PDF, finds the
+fitting callouts on the utility sheets, and counts joint restraints for each utility line and pipe size.
+It runs as a single Windows `.exe`: nothing to install, and nothing leaves your computer.
+
+## Using it
+
+1. Double-click `JointRestraintCounter.exe`. A small console window opens and your browser shows the app.
+   Keep the console open while you work and close it when you're done.
+2. Drop the plan set PDF on the page.
+3. **Step 1, Restrained joint table:** the tool finds the page with the table and reads it into a grid
+   (minimum restrained length in feet, by fitting and pipe size). A picture of the table from the
+   plans sits next to the grid. Check it, and fix any cell; the counts update right away.
+   PVC and DIP tables are kept separate. If the table wasn't found, type its PDF page number and
+   click **Re-read table**, or **Add a table by hand**.
+4. **Step 2, Fittings:** every fitting callout found on the utility sheets (bends, vertical bends,
+   tees, crosses, valves, tapping sleeves & valves, plugs/caps/dead ends, reducers), with its sheet,
+   station, line (water / force main / reclaimed / fire), size and quantity. Click a row to see the
+   callout boxed on the sheet. Uncheck anything that shouldn't count, fix anything misread, or add
+   fittings it missed.
+   These are left unchecked automatically, with a note saying why:
+   * the same fitting at the same station on one sheet (plan and profile both call it out)
+   * existing / removed fittings, service lines under 3", hydrant assemblies, callouts with no size
+5. **Step 3, Quantities:** choose which table and pipe length (20 ft PVC, 18 ft DIP by default) each
+   line uses, then **Download Excel**. **Save count** saves your edits to a file you can open again later.
+
+## How restraints are counted
+
+For each fitting, with **L** = restrained length from the table and **J** = pipe length:
+
+| Fitting | Restrained legs | Fitting (MJ) joint restraints |
+|---|---|---|
+| Bend (horizontal or vertical) | 2 legs x L | 2 |
+| Tee | branch: 1 leg x L(branch); run: 2 legs x L(run) if the table has run lengths | 3 |
+| Cross | 2 branch legs | 4 |
+| Valve | 2 legs x L (uses the dead-end value if there's no valve column) | 2 |
+| Tapping sleeve & valve | 1 leg on the new side | 1 |
+| Plug / cap / dead end | 1 leg x L | 1 |
+| Reducer | 1 leg on the large side | 2 (one each size) |
+
+Pipe joint (bell) restraints per leg:
+* **Conservative** (default): `ceil(L / J)`. This also covers cut pieces next to the fitting.
+* **Strict:** `ceil(L / J) - 1`, counting only the bells closer than L to the fitting.
+
+Vertical bends use the vertical-bend column if the table has one, otherwise the horizontal value.
+Where fittings are closer together than their restrained lengths, the overlap isn't netted out, so
+the count runs a little high there.
+
+## Limits
+
+* The PDF needs real text. If the CAD text was plotted as linework (SHX fonts), the tool says which
+  pages it can't read; enter those fittings by hand, or re-plot with text as text.
+* Table layouts vary a lot by utility. Simple rows-by-size tables, gridded or not, with one- or two-line
+  headers, read well. Run x branch tee matrices and formula tables (`L = 144 - 4.93 x Lu`) need hand entry.
+
+## Building the exe
+
+* **GitHub:** push this folder to a GitHub repo. The workflow in `.github/workflows/build-exe.yml`
+  builds the exe on Windows, checks it against `tests/sample_plans.pdf`, and publishes it on the
+  repo's **Releases** page.
+* **Any Windows PC with Python 3.11/3.12:** run `build_exe.bat`. The result is `dist\JointRestraintCounter.exe`.
+
+Run from source: `pip install -r requirements.txt` then `python run_app.py`.
+Self-test: `python tests/check_sample.py`.

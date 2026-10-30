@@ -1,0 +1,98 @@
+"""Excel export of the restraint quantities."""
+import io
+import datetime
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+from . import vocab
+
+HEAD = PatternFill('solid', fgColor='1F3A5F')
+SUB = PatternFill('solid', fgColor='DCE6F1')
+THIN = Side(style='thin', color='B7B7B7')
+BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+
+
+def _table(ws, r0, headers, rows, widths=None):
+    for j, h in enumerate(headers, 1):
+        c = ws.cell(r0, j, h)
+        c.font = Font(bold=True, color='FFFFFF')
+        c.fill = HEAD
+        c.alignment = Alignment(wrap_text=True, vertical='center', horizontal='center')
+        c.border = BOX
+    for i, row in enumerate(rows, 1):
+        for j, v in enumerate(row, 1):
+            c = ws.cell(r0 + i, j, v)
+            c.border = BOX
+            c.alignment = Alignment(vertical='top', wrap_text=isinstance(v, str) and len(v) > 30)
+    if widths:
+        for j, w in enumerate(widths, 1):
+            ws.column_dimensions[get_column_letter(j)].width = w
+    return r0 + len(rows) + 1
+
+
+def workbook(project, result, sets, settings, fits):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Summary'
+    ws['A1'] = 'Joint Restraint Quantities'
+    ws['A1'].font = Font(bold=True, size=14)
+    ws['A2'] = f"{project}   |   {datetime.date.today():%m/%d/%Y}"
+    ws['A3'] = ('Count method: ' + ('conservative, ceil(L / pipe length) pipe joints per leg'
+                                    if result['method'] != 'strict' else
+                                    'strict, only pipe joints closer than L to the fitting'))
+    rows = [[r['line'], f"{r['size']}\"", r['mj'], r['bell'], r['total'], r['lf']] for r in result['summary']]
+    t = result['totals']
+    rows.append(['TOTAL', '', t['mj'], t['bell'], t['total'], t['lf']])
+    end = _table(ws, 5, ['Utility line', 'Size', 'Fitting joint restraints (MJ glands) EA',
+                         'Pipe joint restraints (bell) EA', 'Total restraints EA', 'Restrained pipe LF'],
+                 rows, [20, 9, 20, 20, 16, 16])
+    for j in range(1, 7):
+        ws.cell(end - 1, j).font = Font(bold=True)
+        ws.cell(end - 1, j).fill = SUB
+    r = end + 1
+    ws.cell(r, 1, 'Line settings').font = Font(bold=True)
+    r += 1
+    for line, cfg in settings.get('lines', {}).items():
+        s = sets.get(cfg.get('set'))
+        ws.cell(r, 1, line)
+        ws.cell(r, 2, f"table: {s['name'] if s else '(none)'}, pipe length {cfg.get('joint_len', 20)} ft")
+        r += 1
+    if result['missing']:
+        r += 1
+        ws.cell(r, 1, 'Fittings with no table value (fitting joints counted, pipe joints not):').font = Font(bold=True, color='C00000')
+        for m in result['missing']:
+            r += 1
+            ws.cell(r, 1, m)
+    r += 2
+    ws.cell(r, 1, 'Restrained lengths of fittings close together overlap and are not netted out, '
+                  'so the count runs high where fittings sit within L of each other. '
+                  'Check against the plans before ordering.').alignment = Alignment(wrap_text=False)
+
+    ws2 = wb.create_sheet('Fittings')
+    rows = [[d['id'], d['sheet'] or d['page'], d['page'], d['station'], d['line'], d['fitting'], d['qty'],
+             d['table'], d['joint_len'], d['legs'], d['mj'], d['bell'], d['lf'], d['notes']] for d in result['detail']]
+    _table(ws2, 1, ['#', 'Sheet', 'PDF page', 'Station', 'Line', 'Fitting', 'Qty', 'Table', 'Pipe length ft',
+                    'Restrained legs', 'Fitting joint restraints', 'Pipe joint restraints', 'Restrained LF', 'Notes'],
+           rows, [5, 8, 7, 11, 15, 30, 5, 13, 8, 46, 10, 10, 10, 40])
+    ws2.freeze_panes = 'A2'
+
+    ws3 = wb.create_sheet('All callouts')
+    rows = [[f['id'], f.get('sheet') or '', f['page'] + 1, f.get('station', ''), f['line'],
+             vocab.FIT_LABEL.get(f['kind'], f['kind']), f['size'] or '', f.get('size2') or '', f['qty'],
+             'yes' if f['include'] else 'no', ' '.join(f['text'].split()), '; '.join(f['flags'])] for f in fits]
+    _table(ws3, 1, ['#', 'Sheet', 'PDF page', 'Station', 'Line', 'Fitting', 'Size', 'Size 2', 'Qty', 'Counted',
+                    'Callout text', 'Flags'], rows, [5, 8, 7, 11, 15, 22, 6, 6, 5, 8, 50, 50])
+    ws3.freeze_panes = 'A2'
+
+    for sid, s in sets.items():
+        ws4 = wb.create_sheet(('Table ' + s['name'])[:31])
+        kinds = [k for k, _ in vocab.KINDS if s['data'].get(k)]
+        keys = sorted({key for k in kinds for key in s['data'][k]},
+                      key=lambda x: [float(v) for v in x.split('x')])
+        rows = [[key + '"'] + [s['data'][k].get(key, '') for k in kinds] for key in keys]
+        _table(ws4, 1, ['Size'] + [vocab.KIND_LABEL[k] + ' (ft)' for k in kinds], rows, [9] + [14] * len(kinds))
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
