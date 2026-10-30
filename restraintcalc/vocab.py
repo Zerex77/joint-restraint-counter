@@ -7,6 +7,7 @@ KINDS = [
     ('vbend45', '45° vert. bend'), ('vbend90', '90° vert. bend'),
     ('tee', 'Tee (branch)'), ('tee_run', 'Tee (run, each side)'),
     ('deadend', 'Dead end / plug / cap'), ('valve', 'Valve (each side)'), ('reducer', 'Reducer (large side)'),
+    ('reducer_small', 'Reducer (small side)'),
 ]
 KIND_LABEL = dict(KINDS)
 # fitting types found in callouts (some aren't table columns)
@@ -98,9 +99,17 @@ def is_value_token(t):
     return bool(VALUE_RE.match(t)) or t in BLANK_VALUES or t in ('FJO', 'FJ')
 
 
+def fix_ocr_header(t):
+    """Common OCR slips in table headings: 17.25 / 1l.25 for 11.25, 22,5 for 22.5."""
+    t = re.sub(r'(?<![\d.])[1lI7|][1lI7|]\s*[.,]\s*25', '11.25', t)
+    t = re.sub(r'(?<![\d.])2[2Z]\s*[.,]\s*5(?!\d)', '22.5', t)
+    t = re.sub(r'(?<![\d.])(?:1|l|I)\s*1/4', '11 1/4', t)
+    return t
+
+
 def classify_header(label):
     """Table column header -> list of fitting kinds, ['key'] for a pipe size column, or []."""
-    L = norm(label)
+    L = fix_ocr_header(norm(label))
     kinds = []
     vert = re.search(r'VERT|UPPER|LOWER|\bV\.?B\b|OFFSET', L)
     if re.search(r'REDUC', L):

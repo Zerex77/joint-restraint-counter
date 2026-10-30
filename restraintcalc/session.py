@@ -6,7 +6,7 @@ import re
 import threading
 import traceback
 
-from . import callouts, calc, markup, report, tables, vocab
+from . import callouts, calc, markup, ocr, report, schedules, tables, vocab
 from .pdftext import PlanPDF
 
 DEFAULT_LEN = {'PVC': 20, 'DIP': 18, 'HDPE': 50}
@@ -80,6 +80,9 @@ class Session:
         self.settings = dict(method='conservative', net_overlaps=True, lines={})
         self.result = None
         self.linework_pages = []
+        self.ocr_hits = {}            # page -> tables found in drawn (linework) text
+        self.ocr_read = {}            # (page, grid bbox) -> read grid
+        self.ocr_missing = False
 
     # ------------------------------------------------------------ jobs
     def run_job(self, fn, *args):
@@ -128,9 +131,85 @@ class Session:
         P = self.plan
         self.table_pages = tables.find_table_pages(P, self.progress)
         self.linework_pages = [i for i in range(P.npages) if P.has_linework_text(i)]
+        self._ocr_scan(range(P.npages))
+        ocr_tbl = [i for i, h in self.ocr_hits.items() if any(x['kind'] == 'restraint' for x in h)]
+        self.table_pages = sorted(set(self.table_pages) | set(ocr_tbl))
         self._read_tables(self.table_pages)
-        self.scan_pages = self._default_scan_pages()
+        sched = [i for i, h in self.ocr_hits.items() if any(x['kind'] == 'schedule' for x in h)]
+        self.scan_pages = sorted((set(self._default_scan_pages()) | set(sched)) - set(self.table_pages))
         self._scan(self.scan_pages)
+        self._cache_save()
+
+    # -------- tables drawn as linework (read with OCR)
+    def _cache_path(self):
+        import hashlib
+        import tempfile
+        h = hashlib.sha1()
+        with open(self.plan.path, 'rb') as f:
+            h.update(f.read(4 << 20))
+        h.update(str(os.path.getsize(self.plan.path)).encode())
+        d = os.path.join(tempfile.gettempdir(), 'restraint_calc_cache')
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, h.hexdigest()[:20] + '.pkl')
+
+    def _cache_load(self):
+        import pickle
+        try:
+            with open(self._cache_path(), 'rb') as f:
+                d = pickle.load(f)
+            if d.get('v') == 2:
+                self.ocr_hits.update(d['hits'])
+                self.ocr_read.update(d['read'])
+        except Exception:
+            pass
+
+    def _cache_save(self):
+        import pickle
+        try:
+            with open(self._cache_path(), 'wb') as f:
+                pickle.dump(dict(v=2, hits=self.ocr_hits, read=self.ocr_read), f)
+        except Exception:
+            pass
+
+    def _ocr_scan(self, pages):
+        """Find restraint tables and structure schedules drawn as linework on these sheets."""
+        if not self.ocr_hits:
+            self._cache_load()
+        pages = [i for i in pages if i not in self.ocr_hits]
+        if not pages:
+            return
+        if not ocr.available():
+            self.ocr_missing = True
+        from concurrent.futures import ThreadPoolExecutor
+        done = [0]
+
+        def one(i):
+            if self.job.cancel:
+                return i, []
+            try:
+                keep = ocr.scan_page(self.plan.doc, i, self.plan.words(i))
+            except Exception:
+                traceback.print_exc()
+                keep = []
+            # restraint tables with real text are read by the text table reader
+            keep = [h for h in keep if not (h['kind'] == 'restraint' and h.get('text'))]
+            done[0] += 1
+            self.progress(done[0], len(pages) + 1, f"Looking for tables drawn as linework: {done[0]} of {len(pages)} sheets")
+            return i, keep
+        workers = max(2, min(6, (os.cpu_count() or 4)))
+        with ThreadPoolExecutor(workers) as ex:
+            for i, keep in ex.map(one, pages):
+                self.ocr_hits[i] = keep
+        self._cache_save()
+
+    def _ocr_grid(self, i, hit):
+        key = (i, hit['grid']['bbox'])
+        if key not in self.ocr_read:
+            if hit.get('text'):
+                self.ocr_read[key] = ocr.grid_from_words(self.plan.doc, i, hit['grid'], self.plan.words(i))
+            else:
+                self.ocr_read[key] = ocr.read_grid(self.plan.doc, i, hit['grid'])
+        return self.ocr_read[key]
 
     def _default_scan_pages(self):
         P = self.plan
@@ -146,16 +225,60 @@ class Session:
                 out.append(i)
         return out
 
+    def _read_tables_pre(self):
+        self.set_notes = []
+
     def _read_tables(self, pages):
+        self.set_notes = []
         self.tables = tables.read_tables(self.plan, pages, self.progress)
+        self._ocr_scan(pages)
+        for i in pages:
+            for h in self.ocr_hits.get(i, []):
+                if h['kind'] != 'restraint':
+                    continue
+                self.job.msg = f"Reading the restrained joint table on page {i + 1}"
+                g = self._ocr_grid(i, h)
+                raw = dict(rows=g['rows'], alts=g['alts'], bbox=g['bbox'], source='ocr')
+                title = ' '.join(c for c in (g['rows'][0] if g['rows'] else []) if c) or h['title']
+                t = tables.interpret(raw, title)
+                if not t or not any(c['kinds'] for c in t['columns']):
+                    continue
+                try:
+                    t['notes_used'] = tables.apply_notes(t, ocr.read_notes(self.plan.doc, i, g['bbox']))
+                except Exception:
+                    traceback.print_exc()
+                t['page'] = i
+                t['id'] = f"T{len(self.tables) + 1}"
+                self.tables.append(t)
         for t in self.tables:
             w, h = self.plan.size(t['page'])
             t['sheet'] = callouts._sheet_number(self.plan.words(t['page']), w, h)
-        sets, self.set_notes = tables.build_sets(self.tables)
+            for c in t.get('checks') or []:
+                self.set_notes.append(f"Page {t['page'] + 1} table (read from linework): {c}")
+        sets, notes = tables.build_sets(self.tables)
+        self.set_notes = notes + [n for n in self.set_notes if n.startswith('Page ')]
         self.sets = {s['id']: s for s in sets}
 
     def _scan(self, pages):
-        self.fits, self.sheets = callouts.scan(self.plan, pages, self.progress)
+        raw, self.sheets = callouts.scan_raw(self.plan, pages, self.progress)
+        self._ocr_scan(pages)
+        for i in pages:
+            for h in self.ocr_hits.get(i, []):
+                if h['kind'] != 'schedule':
+                    continue
+                self.job.msg = f"Reading the structure schedules on page {i + 1}"
+                g = self._ocr_grid(i, h)
+                tbl = dict(title=h['title'].split(' NO')[0].strip(), rows=g['rows'], alts=g['alts'],
+                           row_boxes=g['row_boxes'])
+                found = schedules.to_fits(tbl, i, self.sheets.get(i, ''))
+                # callouts read from the same table's text are the same fittings
+                bx0, by0, bx1, by1 = g['bbox']
+                raw = [f for f in raw if not (f['page'] == i and f.get('source') != 'schedule' and f.get('bbox') and
+                                              bx0 <= (f['bbox'][0] + f['bbox'][2]) / 2 <= bx1 and
+                                              by0 <= (f['bbox'][1] + f['bbox'][3]) / 2 <= by1)]
+                raw += found
+        raw.sort(key=lambda f: (f['page'], f['bbox'][1] if f.get('bbox') else 0))
+        self.fits = callouts.finalize(raw)
         self.job.msg = 'Counting restraints'
         self._default_settings()
         self.recompute()
@@ -301,8 +424,8 @@ class Session:
             used = [l for l, cfg in self.settings['lines'].items() if cfg.get('set') == sid]
             from_plans = [x for x in srcs if x['set'] == sid]
             if from_plans:
-                where = ', '.join(f"sheet {x['sheet']} (PDF page {x['page']})" if x['sheet'] else f"PDF page {x['page']}"
-                                  for x in from_plans)
+                where = ', '.join(dict.fromkeys(f"sheet {x['sheet']} (PDF page {x['page']})" if x['sheet']
+                                                else f"PDF page {x['page']}" for x in from_plans))
                 t = f"{s['name']}: read from the plans, {where}"
             else:
                 t = f"{s['name']}: ENTERED BY HAND, not read from the plans"
@@ -326,7 +449,8 @@ class Session:
             return dict(
                 file=self.name, npages=P.npages if P else 0,
                 table_pages=fmt_pages(self.table_pages), scan_pages=fmt_pages(self.scan_pages),
-                linework_pages=fmt_pages(self.linework_pages),
+                linework_pages=fmt_pages(self.linework_pages), ocr_missing=self.ocr_missing,
+                ocr_pages=fmt_pages([i for i, h in self.ocr_hits.items() if h]),
                 tables=[dict(id=t['id'], page=t['page'] + 1, sheet=t.get('sheet', ''), title=t['title'],
                              material=t['material'],
                              bbox=t['bbox'], source=t['source'],

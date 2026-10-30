@@ -56,6 +56,27 @@ The markups are real PDF annotations (rectangles and text boxes, author *Joint R
 so in Bluebeam they show in the **Markups List** and can be moved, edited, hidden, filtered or
 exported like any other markup. Rotated sheets are handled; labels read upright.
 
+## Plans with CAD text plotted as linework
+
+Many plan sets (AutoCAD SHX fonts) have no real text in the PDF: every letter is drawn with lines.
+The tool reads those with OCR (Tesseract, bundled in the exe):
+
+* It finds **table grids** on every sheet and reads their titles, keeping the **restrained joint
+  table** (e.g. SJCUD G-4) and the utility **structure schedules** (FORCEMAIN / WATER / REUSE
+  STRUCTURE SCHEDULE: NO., TYPE, STATION, OFFSET, SIDE).
+* Tables are read cell by cell. Size-by-size grids (tees: run x branch, reducers: large x small)
+  and the notes under the table ("25' min. each run side of tees", "25' min. on small side" of
+  reducers) are picked up. Each number column is checked to rise or fall steadily with pipe size;
+  a cell that doesn't fit is re-read or flagged.
+* Each schedule row becomes a fitting with its station and line, from the schedule's title.
+  Stations OCR'd wrong in common ways ('84449.2', '794+25.2') are repaired and flagged orange.
+  The same schedule entry on two sheets (match lines) counts once. Air release valves, hydrants
+  (their tee, bend and valve are listed separately) and services under 3" aren't counted.
+* Leader callouts on the plan drawn as linework are not read; the schedules list the same fittings.
+
+The first read of a plan set takes a few minutes (about 2-3 for 90 sheets); opening the same file
+again uses the saved results and takes seconds.
+
 ## How restraints are counted
 
 For each fitting, with **L** = restrained length from the table and **J** = pipe length:
@@ -68,7 +89,7 @@ For each fitting, with **L** = restrained length from the table and **J** = pipe
 | Valve | 2 legs x L (uses the dead-end value if there's no valve column) | 2 |
 | Tapping sleeve & valve | 1 leg on the new side | 1 |
 | Plug / cap / dead end | 1 leg x L | 1 |
-| Reducer | 1 leg on the large side | 2 (one each size) |
+| Reducer | large side: 1 leg x L; small side: 1 leg if the table gives one (e.g. 25' min. note) | 2 (one each size) |
 
 Pipe joint (bell) restraints per leg:
 * **Conservative** (default): `ceil(L / J)`. This also covers cut pieces next to the fitting.
@@ -81,6 +102,8 @@ Vertical bends use the vertical-bend column if the table has one, otherwise the 
 With **Net out overlapping restrained lengths** on (the default), each fitting's restrained zones are
 laid out by station along its alignment. Each pipe joint is counted once, even where zones overlap:
 
+* Zones are compared within the same line, alignment and **pipe size**, so a 6" hydrant lateral's
+  valve isn't merged with the 16" main it tees off.
 * Between two fittings **D** ft apart, restrained **F** ft from one and **B** ft from the other:
   `pipe joints = min(joints(F) + joints(B), joints(D))`
 * Fittings at the same station (e.g. valve + plug) share one point, and the longest zone each way governs.

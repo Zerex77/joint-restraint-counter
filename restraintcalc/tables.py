@@ -238,7 +238,8 @@ def interpret(raw, title=''):
     data = [r for r in rows[first_data:] if r[0] and vocab.size_key(r[0])]
     if not data:
         return None
-    # fill horizontally merged header cells from the left
+    # header labels: a horizontally merged cell (None) repeats the cell to its left;
+    # a vertically merged one ('' under it) adds nothing
     labels = [''] * ncol
     for r in header:
         prev = ''
@@ -250,7 +251,7 @@ def interpret(raw, title=''):
                 prev = c
             if c:
                 labels[j] = (labels[j] + ' ' + c).strip()
-    # leading key columns (pipe size, then maybe branch / small-end size)
+    last_hdr = header[-1] if header else [None] * ncol
     nkey = 1
     if ncol > 2 and vocab.classify_header(labels[1]) == ['key'] and all(
             (r[1] and vocab.size_key(r[1])) for r in data):
@@ -259,25 +260,127 @@ def interpret(raw, title=''):
     cols = []
     for j in range(nkey, ncol):
         kinds = [k for k in vocab.classify_header(labels[j]) if k != 'key']
-        cols.append(dict(label=labels[j] or f'Column {j + 1}', kinds=kinds, index=j))
+        col = dict(label=vocab.fix_ocr_header(labels[j]) or f'Column {j + 1}', kinds=kinds, index=j, pair=None)
+        # size-by-size grids: TEES (BRANCH SIZE) 4 6 8 ... / REDUCERS (SMALL SIZE) 4 6 8 ...
+        sub = last_hdr[j] if j < len(last_hdr) else None
+        if sub and vocab.size_key(sub) and 'x' not in vocab.size_key(sub) and \
+                any(k in ('tee', 'reducer', 'tee_run') for k in kinds):
+            col['pair'] = vocab.size_key(sub)
+            col['kinds'] = [k for k in kinds if k in ('tee', 'reducer', 'tee_run')][:1]
+        cols.append(col)
     unlabeled = [c for c in cols if not c['kinds']]
     if unlabeled:
         tk = [k for k in vocab.classify_header(tnorm) if k != 'key']
-        if len(tk) >= 1 and len(cols) == 1:
-            cols[0]['kinds'] = tk
-        elif tk and len(unlabeled) == len(cols) == 1:
+        if tk and len(cols) == 1:
             cols[0]['kinds'] = tk
     out_rows = []
-    for r in data:
+    alts = raw.get('alts')
+    data_idx = [k for k, r in enumerate(rows) if k >= first_data and r[0] and vocab.size_key(r[0])]
+    for k, r in zip(data_idx, data):
         key = vocab.size_key(r[0])
         if nkey == 2:
             key = f"{key}x{vocab.size_key(r[1])}"
-        out_rows.append(dict(key=key, values=[vocab.parse_value(r[c['index']]) if r[c['index']] else None
-                                              for c in cols],
-                             raw=[r[c['index']] for c in cols]))
+        vals, rawv = [], []
+        for c in cols:
+            v = r[c['index']]
+            rawv.append(v)
+            vals.append(vocab.parse_value(v) if v else None)
+        out_rows.append(dict(key=key, values=vals, raw=rawv,
+                             alts=[(alts[k][c['index']] if alts else None) for c in cols]))
+    checks = _check_numbers(cols, out_rows) if raw.get('source') == 'ocr' else []
     mat = vocab.material(title + ' ' + ' '.join(labels)) or ''
-    return dict(title=title, material=mat, columns=[dict(label=c['label'], kinds=c['kinds']) for c in cols],
-                rows=out_rows, bbox=raw['bbox'], source=raw['source'], pair_keys=nkey == 2)
+    return dict(title=title, material=mat,
+                columns=[dict(label=c['label'], kinds=c['kinds'], pair=c['pair']) for c in cols],
+                rows=out_rows, bbox=raw['bbox'], source=raw['source'], pair_keys=nkey == 2, checks=checks)
+
+
+def _monotone_bad(vals):
+    """Index of the one value that breaks an otherwise rising (or falling) column, else None."""
+    pts = [(i, v) for i, v in enumerate(vals) if v is not None]
+    if len(pts) < 3:
+        return None
+
+    def ok(seq):
+        return all(b >= a for a, b in zip(seq, seq[1:])) or all(b <= a for a, b in zip(seq, seq[1:]))
+    if ok([v for _, v in pts]):
+        return None
+    for k in range(len(pts)):
+        if ok([v for j, (_, v) in enumerate(pts) if j != k]):
+            return pts[k][0]
+    return -1
+
+
+def _check_numbers(cols, rows):
+    """OCR'd numbers: each column should rise or fall steadily with pipe size. A value that breaks
+    the pattern is swapped for the other OCR reading if that fits; otherwise it's flagged."""
+    flags = []
+    for j, c in enumerate(cols):
+        vals = [r['values'][j] for r in rows]
+        for _ in range(3):
+            bad = _monotone_bad(vals)
+            if bad is None:
+                break
+            if bad == -1:
+                flags.append(f"{c['label']}: values don't follow pipe size, check the column")
+                break
+            alt = vocab.parse_value(rows[bad]['alts'][j] or '')
+            trial = list(vals)
+            trial[bad] = alt
+            if alt is not None and _monotone_bad(trial) is None:
+                rows[bad]['values'][j] = vals[bad] = alt
+                continue
+            # a stray extra digit (1417 for 141): try dropping one digit
+            s = rows[bad]['raw'][j] or ''
+            fixed = None
+            for d in range(len(s)):
+                cand = vocab.parse_value(s[:d] + s[d + 1:])
+                trial[bad] = cand
+                if cand is not None and _monotone_bad(trial) is None:
+                    fixed = cand
+                    break
+            if fixed is not None:
+                flags.append(f"{rows[bad]['key']}\" {c['label']}: read as {s}, using {fixed:g}. Check it")
+                rows[bad]['values'][j] = vals[bad] = fixed
+                rows[bad].setdefault('suspect', []).append(j)
+                continue
+            flags.append(f"{rows[bad]['key']}\" {c['label']}: {s} doesn't fit the column. Check it")
+            rows[bad].setdefault('suspect', []).append(j)
+            break
+    return flags
+
+
+NOTE_PATTERNS = [
+    ('tee_run', r"(\d{1,3})\s*['’`]?\s*MIN(?:IMUM)?\.?\s*(?:RESTRAINED\s*LENGTH\s*)?(?:ON\s*)?EACH\s*RUN\s*SIDE\s*OF\s*TEES?"),
+    ('tee_run', r"RUN\s*(?:SIDES?\s*)?OF\s*TEES?\D{0,30}?(\d{1,3})\s*['’`]?\s*MIN"),
+    ('reducer_small', r"(\d{1,3})\s*['’`]?\s*MIN(?:IMUM)?\.?\s*ON\s*(?:THE\s*)?SMALL(?:ER)?\s*SIDE"),
+]
+
+
+def apply_notes(t, notes_text):
+    """Notes under the table, e.g. '(*) 25' MIN. EACH RUN SIDE OF TEES' -> lengths for every size."""
+    T = vocab.norm(notes_text)
+    found = []
+    for kind, pat in NOTE_PATTERNS:
+        m = re.search(pat, T)
+        if not m or any(k == kind for k, _ in found):
+            continue
+        L = float(m.group(1))
+        found.append((kind, L))
+    if not found:
+        return []
+    sizes = sorted({r['key'].split('x')[0] for r in t['rows']}, key=float)
+    smalls = sorted({c['pair'] for c in t['columns'] if c.get('pair') and 'reducer' in c['kinds']}, key=float)
+    for kind, L in found:
+        col = dict(label=f"note: {L:g}' min. " + ('each run side of tees' if kind == 'tee_run' else 'on reducer small side'),
+                   kinds=[kind], pair=None, from_note=True)
+        t['columns'].append(col)
+        for r in t['rows']:
+            size = r['key'].split('x')[0]
+            r['values'].append(L if kind == 'tee_run' or size in smalls else None)
+            r['raw'].append(f"{L:g}")
+            if 'alts' in r:
+                r['alts'].append(None)
+    return [f"{k}: {L:g} ft" for k, L in found]
 
 
 def read_tables(plan, pages, progress=None):
@@ -314,13 +417,14 @@ def build_sets(tables):
             for c, v in zip(t['columns'], r['values']):
                 if v is None:
                     continue
+                key = f"{r['key']}x{c['pair']}" if c.get('pair') else r['key']
                 for k in c['kinds']:
                     d = s['data'].setdefault(k, {})
-                    if r['key'] in d and d[r['key']] != v:
-                        notes.append(f"{s['name']}: two values for {vocab.KIND_LABEL.get(k, k)} {r['key']}\" "
-                                     f"({d[r['key']]:g} and {v:g} ft); using the larger.")
-                        v = max(v, d[r['key']])
-                    d[r['key']] = v
+                    if key in d and d[key] != v:
+                        notes.append(f"{s['name']}: two values for {vocab.KIND_LABEL.get(k, k)} {key}\" "
+                                     f"({d[key]:g} and {v:g} ft); using the larger.")
+                        v = max(v, d[key])
+                    d[key] = v
     import copy
     for s in sets.values():
         s['orig'] = copy.deepcopy(s['data'])
@@ -359,9 +463,11 @@ def lookup(tset, kind, key):
         dk = d.get(k) or {}
         if key in dk:
             return dk[key], ('' if k == kind else f"used {vocab.KIND_LABEL[k]} value")
+        if 'x' not in key and f"{key}x{key}" in dk:
+            return dk[f"{key}x{key}"], ''
         if 'x' in key:
             a, b = key.split('x')
-            pick = b if k in ('tee',) else a
+            pick = b if k in ('tee', 'reducer_small') else a
             if pick in dk:
                 return dk[pick], ('' if k == kind else f"used {vocab.KIND_LABEL[k]} value")
     return None, f"no {vocab.KIND_LABEL.get(kind, kind)} value for {key}\""

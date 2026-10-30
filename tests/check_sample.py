@@ -15,12 +15,12 @@ for row in r['summary']:
 dups = [f['id'] for f in S.fits if f.get('dup_of') and not f['include']]
 assert len(dups) == 6, dups
 # 11 pipe joints shared by neighboring fittings on the water main are counted once
-assert r['overlap_removed'] == 11, r['overlap_removed']
-assert r['totals'] == dict(mj=31, bell=44, lf=622.2, total=75), r['totals']
+assert r['overlap_removed'] == 14, r['overlap_removed']
+assert r['totals'] == dict(mj=31, bell=41, lf=575.2, total=72), r['totals']
 S.set_settings({'net_overlaps': False})
 assert S.result['totals']['total'] == 86, S.result['totals']
 S.set_settings({'net_overlaps': True, 'method': 'strict'})
-assert S.result['totals']['total'] == 55, S.result['totals']
+assert S.result['totals']['total'] == 53, S.result['totals']
 # marked-up plan set: summary sheet in front, every callout and both tables marked
 import io
 from pypdf import PdfReader

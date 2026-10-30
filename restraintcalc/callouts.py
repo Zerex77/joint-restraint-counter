@@ -8,8 +8,8 @@ from .pdftext import build_lines, build_blocks
 A = vocab.ANGLE_RE
 # order matters: earlier patterns claim their text first
 FITTING_PATTERNS = [
-    ('ignore', r'AIR\s*(?:RELEASE|/\s*VACUUM)[A-Z ]*VALVE|\bA\.?R\.?V\.?\b|VALVE\s+BOX(?:ES)?|CURB\s+STOP|'
-               r'BACKFLOW[A-Z ]*|CHECK\s+VALVE\s+VAULT|METER'),
+    ('ignore', r'AIR\W*(?:RELEASE|/\s*VACUUM)[A-Z .]*VALVE|\bA\.?R\.?V\.?\b|VALVE\s+BOX(?:ES)?|CURB\s+STOP|'
+               r'BACKFLOW[A-Z ]*|CHECK\s+VALVE\s+VAULT|METER|CROSS[\s-]*SECTIONS?|CROSS\s+SLOPES?|CROSSING'),
     ('hydrant', r'FIRE\s+HYDRANT(?:\s+ASSEMBLY|\s+ASSY\.?)?|\bF\.?H\.?\s*(?:ASSY\.?|ASSEMBLY)|\bFHA\b'),
     ('tsv', r'TAPPING\s+SLEEVE(?:\s*(?:&|AND|W/|WITH)\s*(?:TAPPING\s+)?(?:GATE\s+)?VALVE)?|\bT\.?S\.?\s*&\s*V\.?\b|\bTSV\b'),
     ('bend', A + r'\s*(?:°|DEG(?:REES?)?\.?)?\s*(?:MJ\s+|M\.J\.\s+|DIP\s+|D\.I\.\s+|PVC\s+)?'
@@ -48,6 +48,8 @@ def _sizes(T):
             continue
         a, b = float(m.group(1)), float(m.group(2))
         if a in vocab.SIZES and b in vocab.SIZES:
+            # '8x 12"': the pair replaces the lone 12" it overlaps
+            out = [z for z in out if not (m.start() <= z[0] < m.end())]
             out.append((m.start(), m.end(), vocab.fmt_size(a), vocab.fmt_size(b)))
     return sorted(out)
 
@@ -209,16 +211,29 @@ def finalize(fits):
         if f['existing']:
             f['include'] = False
             f['flags'].append('existing / removed fitting')
-        if f['size'] is None:
+        if f['size'] is None and f['kind'] != 'hydrant':
             f['include'] = False
             f['flags'].append('no pipe size found: enter one to count it')
-        else:
+        elif f['size'] is None:
+            pass
+        if f['size'] is not None:
             big = max(float(f['size']), float(f['size2'] or 0))
             if big < 3:
                 f['include'] = False
                 f['flags'].append('smaller than 3": service line, not counted')
         if not f['include']:
             continue
+        ref = f.get('ref')
+        if ref:
+            rkey = ('ref', ref, f['kind'], f['size'], f['size2'])
+            if rkey in seen:
+                first = seen[rkey]
+                f['include'] = False
+                f['flags'].append(f"duplicate of #{first['id']}: same schedule entry ({ref.split('|')[0]} #{ref.split('|')[1]}) "
+                                  f"on sheet {first.get('sheet') or 'p' + str(first['page'] + 1)}")
+                f['dup_of'] = first['id']
+                continue
+            seen[rkey] = f
         st = station_ft(f['station'])
         if st is not None:
             key = (f['alignment'], round(st, 1), _dup_kind(f['kind']), f['size'], f['size2'])
@@ -243,7 +258,7 @@ def finalize(fits):
     return fits
 
 
-def scan(plan, pages, progress=None):
+def scan_raw(plan, pages, progress=None):
     fits = []
     sheets = {}
     for n, i in enumerate(pages):
@@ -252,4 +267,9 @@ def scan(plan, pages, progress=None):
         f, sheet = scan_page(plan, i)
         sheets[i] = sheet
         fits += f
+    return fits, sheets
+
+
+def scan(plan, pages, progress=None):
+    fits, sheets = scan_raw(plan, pages, progress)
     return finalize(fits), sheets

@@ -172,7 +172,7 @@ def fitting_label(f, d, shared):
     qty = f"({f['qty']}) " if int(f.get('qty') or 1) > 1 else ''
     head = f"#{f['id']} {qty}{_size_txt(f)} {name}"
     if d is None:
-        why = next((x for x in f['flags'] if not x.startswith('line type')), 'unchecked by user')
+        why = _why_not(f)
         if why.startswith(('duplicate of', 'possible duplicate')):
             why = why.split(':')[0]
         return [head + '  -  NOT COUNTED: ' + why[:60]], False, False
@@ -182,6 +182,47 @@ def fitting_label(f, d, shared):
     if hard:
         lines.append('   CHECK: ' + hard[0][:60])
     return lines, True, bool(hard)
+
+
+def _why_not(f):
+    reasons = ('duplicate of', 'possible duplicate', 'existing', 'smaller than', 'hydrant', 'no pipe size')
+    for x in f['flags']:
+        if x.startswith(reasons):
+            return x
+    return 'unchecked in the tool'
+
+
+def _schedule_row(writer, page, geom, bb, group, detail, shared_ids, taken):
+    parts, any_on, any_check = [], False, False
+    for f in group:
+        d = detail.get(f['id']) if f.get('include') else None
+        if d is None:
+            why = _why_not(f)
+            why = why.split(':')[0] if why.startswith(('duplicate of', 'possible duplicate')) else why[:45]
+            parts.append(f"#{f['id']} NOT COUNTED: {why}")
+            continue
+        any_on = True
+        hard = [x for x in f['flags'] if not x.startswith(('line type', 'tapping valve'))]
+        any_check |= bool(hard)
+        rl = d['legs'].split('; ')[0].split(' = ')[0] if d['legs'] != 'no restrained length' else 'no table value'
+        sh = '*' if f['id'] in shared_ids else ''
+        parts.append(f"#{f['id']} MJ {d['mj']} | PIPE JT {d['bell']}{sh} | RL {rl}" + (' | CHECK: ' + hard[0][:40] if hard else ''))
+    color = (ORANGE if any_check else BLUE) if any_on else GRAY
+    line = '  /  '.join(parts)
+    x0, y0, x1, y1 = bb
+    h = y1 - y0
+    size = max(5.0, min(9.0, h * 0.5))
+    add_box(writer, page, geom, (x0, y0, x1, y1), color, 'Joint restraint' if any_on else 'Joint restraint - not counted',
+            line, dashed=not any_on, width=1.2)
+    w, hh = _label_size([line], size)
+    u, v = x1 + 3, y0 + (h - hh) / 2
+    r = (u, v, u + w, v + hh)
+    if u + w > geom.dw - 2 or any(_hit(r, t) for t in taken if not (t[0] <= x0 + 1 and t[2] >= x1 - 1)):
+        u = x0 - w - 3                                   # no room on the right: put it on the left
+    rr = add_label(writer, page, geom, u, v, [line], color, size,
+                   'Joint restraint' if any_on else 'Joint restraint - not counted', line,
+                   fill=(1, 1, 0.92) if any_on else (0.96, 0.96, 0.96))
+    taken.append(rr)
 
 
 def _hit(a, b, gap=2):
@@ -268,11 +309,14 @@ def summary_pdf(project, result, sets, settings, table_info, fits):
     if result.get('net_overlaps', True):
         text(f"{result.get('overlap_removed', 0)} pipe joint(s) shared by neighboring fittings counted once "
              f"(restrained lengths laid out by station).", 10.5)
-        for g in result.get('overlaps', []):
-            text(f"{g['line']}{' / ' + g['alignment'] if g['alignment'] != g['line'] else ''}, "
-                 f"{g['start']} to {g['end']}: {g['alone']} counted separately -> {g['netted']} counted once", 10, x=70)
-            for s in g['spans']:
-                text('- ' + s, 9, color=(0.3, 0.3, 0.3), x=90)
+        ovs = result.get('overlaps', [])
+        for g in ovs[:14]:
+            text(f"{g['line']}{' / ' + g['alignment'] if g['alignment'] != g['line'] else ''} {g.get('size', '')}\", "
+                 f"{g['start']} to {g['end']}: {g['alone']} pipe joints counted separately -> {g['netted']} counted once "
+                 f"({len(g['spans'])} overlap{'s' if len(g['spans']) != 1 else ''})", 10, x=70)
+        if len(ovs) > 14:
+            text(f"... and {len(ovs) - 14} more runs. Every overlap is listed on the Overlaps sheet of the Excel file.",
+                 10, x=70, color=(0.3, 0.3, 0.3))
         if result.get('no_station'):
             text(f"{result['no_station']} counted fitting(s) have no station and are counted on their own.", 10.5,
                  color=ORANGE)
@@ -334,6 +378,10 @@ def build(plan_path, project, result, sets, settings, tables, fits, sheets, tabl
     for (pg, bb), group in sorted(blocks.items(), key=lambda kv: (kv[0][0], kv[0][1][1], kv[0][1][0])):
         page = writer.pages[nsum + pg]
         geom = PageGeom(page)
+        if all(f.get('source') == 'schedule' for f in group):
+            _schedule_row(writer, page, geom, bb, group, detail, shared_ids, taken[pg])
+            marked_pages.add(pg)
+            continue
         lines, any_on, any_check = [], False, False
         for f in group:
             d = detail.get(f['id']) if f.get('include') else None
@@ -373,10 +421,15 @@ def build(plan_path, project, result, sets, settings, tables, fits, sheets, tabl
         else:
             lines = [f"Table read ({s['name'] if s else sid}), not used for any line"]
             col = GRAY
-        add_box(writer, page, geom, (x0 - 6, y0 - 34, x1 + 6, y1 + 6), col, 'Joint restraint - table', '\n'.join(lines),
-                dashed=not used, width=2.5)
-        add_label(writer, page, geom, x0 - 6, y0 - 34 - 11 * 1.18 * len(lines) - 12, lines, col, 11,
-                  'Joint restraint - table', '\n'.join(lines), fill=(0.93, 0.98, 0.94) if col == GREEN else (1, 1, 0.92))
+        top = y0 - (4 if t.get('source') == 'ocr' else 34)
+        tbox = (x0 - 6, top, x1 + 6, y1 + 6)
+        add_box(writer, page, geom, tbox, col, 'Joint restraint - table', '\n'.join(lines), dashed=not used, width=2.5)
+        tk = taken.setdefault(t['page'], [])
+        tk.append(tbox)
+        w, h = _label_size(lines, 11)
+        u, v = place_label(tbox, w, h, tk, geom)
+        tk.append(add_label(writer, page, geom, u, v, lines, col, 11, 'Joint restraint - table', '\n'.join(lines),
+                            fill=(0.93, 0.98, 0.94) if col == GREEN else (1, 1, 0.92)))
         marked_pages.add(t['page'])
     # bookmarks
     writer.add_outline_item('Joint restraint summary', 0)

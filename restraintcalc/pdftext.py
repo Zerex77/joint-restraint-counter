@@ -160,6 +160,77 @@ def pdfium_words(page, nobj=None, idx=None):
         cur.append(it)
     flush()
     tp.close()
+    try:
+        out += annot_words(page, pt, len(out))
+    except Exception:
+        pass
+    return out
+
+
+def _annot_str(R, annot, key):
+    import ctypes
+    n = R.FPDFAnnot_GetStringValue(annot, key, None, 0)
+    if n <= 2:
+        return ''
+    buf = ctypes.create_string_buffer(n)
+    R.FPDFAnnot_GetStringValue(annot, key, ctypes.cast(buf, ctypes.POINTER(R.FPDF_WCHAR)), n)
+    return buf.raw[:n - 2].decode('utf-16-le', 'replace')
+
+
+def annot_words(page, pt, real_words):
+    """Text kept in PDF comments. AutoCAD plots SHX-font text as linework and puts the
+    real text in hidden 'AutoCAD SHX Text' comments; Bluebeam/Acrobat OCR does similar.
+    Each comment holds one string and its box; words are spaced along the box."""
+    import pypdfium2.raw as R
+    out = []
+    n = R.FPDFPage_GetAnnotCount(page.raw)
+    for i in range(n):
+        a = R.FPDFPage_GetAnnot(page.raw, i)
+        if not a:
+            continue
+        try:
+            txt = _annot_str(R, a, b'Contents').strip()
+            if not txt or '\n' in txt and len(txt) > 200:
+                continue
+            subj = (_annot_str(R, a, b'Subj') + ' ' + _annot_str(R, a, b'T')).upper()
+            if 'JOINT RESTRAINT COUNTER' in subj:
+                continue                      # our own markups
+            if 'SHX' not in subj and real_words >= 40:
+                continue                      # ordinary review comments on a page with real text
+            rc = R.FS_RECTF()
+            if not R.FPDFAnnot_GetRect(a, rc):
+                continue
+            l, b, r, t = rc.left, rc.bottom, rc.right, rc.top
+        finally:
+            R.FPDFPage_CloseAnnot(a)
+        corners = [pt(l, b), pt(r, b), pt(l, t), pt(r, t)]
+        xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        w, h = x1 - x0, y1 - y0
+        txt = ' '.join(txt.split())
+        nch = max(len(txt), 1)
+        vertical = h > w * 1.15 and nch > 1
+        if vertical:       # CAD vertical text reads bottom to top
+            ux, uy, ang, size, length = 0.0, -1.0, 270, w, h
+        else:
+            ux, uy, ang, size, length = 1.0, 0.0, 0, h, w
+        pos = 0
+        for word in txt.split(' '):
+            a0, a1 = pos / nch, (pos + len(word)) / nch
+            pos += len(word) + 1
+            if not word:
+                continue
+            if vertical:
+                wy1, wy0 = y1 - a0 * length, y1 - a1 * length
+                box = (x0, wy0, x1, wy1)
+            else:
+                box = (x0 + a0 * length, y0, x0 + a1 * length, y1)
+            bx0, by0, bx1, by1 = box
+            cs = [(bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)]
+            ss = [x * ux + y * uy for x, y in cs]
+            ps = [-x * uy + y * ux for x, y in cs]
+            out.append(Word(t=word, x0=bx0, x1=bx1, y0=by0, y1=by1, ang=ang, size=max(size * 0.8, 1.0),
+                            s0=min(ss), s1=max(ss), p=(min(ps) + max(ps)) / 2, u=(ux, uy)))
     return out
 
 

@@ -29,6 +29,7 @@ th,td{border-bottom:1px solid #e7ebf0;padding:4px 6px;text-align:left;vertical-a
 th{font-size:12px;color:var(--mute);font-weight:600;background:#fafbfc;position:sticky;top:0}
 td.n,th.n{text-align:right}
 .grid input{width:64px;text-align:right}
+.setbox table.grid input{width:46px}
 .grid td:first-child{font-weight:600}
 .sets{display:grid;grid-template-columns:minmax(420px,1fr) minmax(320px,1fr);gap:18px}
 .setbox{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px;overflow:auto}
@@ -221,14 +222,24 @@ function renderSets(){
   S.set_notes.forEach(n=>notes.push(n));
   $('setnotes').innerHTML=notes.map(n=>`<div class="note">${esc(n)}</div>`).join('');
   $('sets').innerHTML=S.sets.map((s,si)=>{
-    const kinds=S.kinds.map(k=>k[0]).filter(k=>s.data[k]);
+    const all=S.kinds.map(k=>k[0]).filter(k=>s.data[k]);
+    const isPair=k=>Object.keys(s.data[k]).some(x=>x.includes('x'));
+    const kinds=all.filter(k=>!isPair(k)), pk=all.filter(isPair);
     const keys=[...new Set(kinds.flatMap(k=>Object.keys(s.data[k])))].sort(sortKeys);
     const add=S.kinds.filter(k=>!s.data[k[0]]).map(k=>`<option value="${k[0]}">${esc(k[1])}</option>`).join('');
+    const mats=pk.map(k=>{
+      const ks=Object.keys(s.data[k]).filter(x=>x.includes('x'));
+      const rs=[...new Set(ks.map(x=>x.split('x')[0]))].sort((a,b)=>a-b), cs=[...new Set(ks.map(x=>x.split('x')[1]))].sort((a,b)=>a-b);
+      const what=k=='tee'?['Run (main) size','Branch size']:k=='reducer'?['Large size','Small size']:['Size 1','Size 2'];
+      return `<div style="margin-top:10px"><b>${esc(kindLabel(k))}</b> <small class="m">rows: ${what[0]}, columns: ${what[1]} (ft)</small>
+        <table class="grid"><tr><th></th>${cs.map(c=>`<th class="n">${c}"</th>`).join('')}</tr>
+        ${rs.map(r=>`<tr><td>${r}"</td>${cs.map(c=>s.data[k][r+'x'+c]!==undefined?`<td class="n">${cell(s,k,r+'x'+c,si)}</td>`:'<td class="n" style="background:repeating-linear-gradient(45deg,#f3f4f6,#f3f4f6 4px,#e5e7eb 4px,#e5e7eb 8px)"></td>').join('')}</tr>`).join('')}
+        </table></div>`}).join('');
     return `<div class="setbox" data-si="${si}"><h3>${esc(s.name)} <small class="m">${tableFrom(s)}</small>
       <span style="flex:1"></span><button onclick="delSet(${si})" title="Remove this table">Remove</button></h3>
       <table class="grid"><tr><th>Size (in)</th>${kinds.map(k=>`<th class="n">${esc(kindLabel(k))}</th>`).join('')}</tr>
       ${keys.map(key=>`<tr><td>${esc(key)}"</td>${kinds.map(k=>`<td class="n">${cell(s,k,key,si)}</td>`).join('')}</tr>`).join('')}
-      </table>
+      </table>${mats}
       <div class="row" style="margin-top:8px">
         <input type="text" placeholder='size e.g. 8 or 8x6' style="width:130px" id="nk${si}"> <button onclick="addRow(${si})">Add size</button>
         ${add?`<select id="nc${si}">${add}</select> <button onclick="addCol(${si})">Add column</button>`:''}
@@ -281,7 +292,9 @@ function fitLabel(k){return (S.fit_kinds.find(x=>x[0]==k)||[k,k])[1]}
 function renderFits(){
   const n={all:S.fits.length,on:S.fits.filter(f=>f.include).length,off:S.fits.filter(f=>!f.include).length,flag:S.fits.filter(f=>hard(f).length).length};
   $('ftabs').innerHTML=[['all','All'],['on','Counted'],['off','Not counted'],['flag','Flagged']].map(([k,l])=>`<button class="${ftab==k?'on':''}" onclick="ftab='${k}';renderFits()">${l} (${n[k]})</button>`).join('');
-  $('lwnote').innerHTML=S.linework_pages?`<div class="note">Pages ${esc(S.linework_pages)} have almost no readable text (CAD text plotted as lines), so callouts there can't be read. Add those fittings by hand, or re-plot the PDF with text as text.</div>`:'';
+  $('lwnote').innerHTML=(S.ocr_missing?`<div class="src-bad">The text-reading (OCR) engine wasn't found, so tables and schedules drawn as CAD linework can't be read. Use the released JointRestraintCounter.exe, which includes it.</div>`:'')+
+    (S.ocr_pages?`<div class="src-ok">Tables drawn as CAD linework were read with OCR on PDF pages ${esc(S.ocr_pages)}. Fittings from structure schedules are listed here with the schedule number; check any orange flags.</div>`:'')+
+    (S.linework_pages&&!S.ocr_pages?`<div class="note">Pages ${esc(S.linework_pages)} have almost no readable text (CAD text plotted as lines), so callouts there can't be read. Add those fittings by hand, or re-plot the PDF with text as text.</div>`:'');
   const lineOpts=v=>S.line_types.map(l=>`<option ${l==v?'selected':''}>${esc(l)}</option>`).join('');
   const kindOpts=v=>S.fit_kinds.map(([k,l])=>`<option value="${k}" ${k==v?'selected':''}>${esc(l)}</option>`).join('');
   const rows=S.fits.filter(f=>ftab=='all'||(ftab=='on'&&f.include)||(ftab=='off'&&!f.include)||(ftab=='flag'&&hard(f).length));
@@ -295,7 +308,7 @@ function renderFits(){
     <td><input type="text" value="${esc(f.size||'')}" onchange="upd(${f.id},{size:this.value})"></td>
     <td><input type="text" value="${esc(f.size2||'')}" onchange="upd(${f.id},{size2:this.value})"></td>
     <td><input type="number" min="0" value="${f.qty}" onchange="upd(${f.id},{qty:this.value})"></td>
-    <td><div class="callout">${esc(f.clause||f.text)}</div>${f.flags.map(x=>soft(x)?`<div class="soft">${esc(x)}</div>`:`<div class="flag">&#9888; ${esc(x)}</div>`).join('')}</td></tr>`).join('')
+    <td><div class="callout">${esc(f.source=="schedule"?f.text:(f.clause||f.text))}</div>${f.flags.map(x=>soft(x)?`<div class="soft">${esc(x)}</div>`:`<div class="flag">&#9888; ${esc(x)}</div>`).join('')}</td></tr>`).join('')
    + (rows.length?'':`<tr><td colspan="11"><div class="empty">Nothing here.</div></td></tr>`);
   $('a_line').innerHTML=lineOpts('Water main'); $('a_kind').innerHTML=kindOpts('bend45');
 }
