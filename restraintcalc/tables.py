@@ -319,8 +319,29 @@ def build_sets(tables):
                                      f"({d[r['key']]:g} and {v:g} ft); using the larger.")
                         v = max(v, d[r['key']])
                     d[r['key']] = v
-    # a lone unspecified table applies to everything
+    import copy
+    for s in sets.values():
+        s['orig'] = copy.deepcopy(s['data'])
+        s['edits'] = []
     return list(sets.values()), notes
+
+
+def edits(tset):
+    """Cells that differ from what was read off the plans, as short text."""
+    out = []
+    orig = tset.get('orig') or {}
+    for k, label in vocab.KINDS:
+        cur, was = tset['data'].get(k, {}), orig.get(k, {})
+        for key in sorted(set(cur) | set(was), key=lambda x: [float(v) for v in x.split('x')]):
+            a, b = was.get(key), cur.get(key)
+            if a != b:
+                if a is None:
+                    out.append(f"{key}\" {label} {b:g}' added")
+                elif b is None:
+                    out.append(f"{key}\" {label} removed (plans: {a:g}')")
+                else:
+                    out.append(f"{key}\" {label} {b:g}' (plans: {a:g}')")
+    return out
 
 
 def lookup(tset, kind, key):

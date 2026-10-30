@@ -226,6 +226,7 @@ def net_overlaps(fits, sets, settings):
         net = collections.Counter()
         net_lf = collections.Counter()
         spans = []
+        shared = set()
         first, last = pts[0], pts[-1]
         if first['B'][0]:
             net[first['B'][1]] += pipe_joints(first['B'][0], J, method)
@@ -244,9 +245,12 @@ def net_overlaps(fits, sets, settings):
             net[size] += j
             net_lf[size] += min(F + B, D)
             if F + B > D:
+                shared.update(a['ids'] + b['ids'])
                 spans.append(f"{_fmt_sta(a['s'])} to {_fmt_sta(b['s'])} ({D:g} ft apart, {F:g} + {B:g} ft "
                              f"restrained): {alone} joints counted once as {j}")
         for nd in pts:
+            if len(nd['ids']) > 1 or nd['n'] > 1:
+                shared.update(nd['ids'])
             if len(nd['ids']) > 1:
                 spans.append(f"{_fmt_sta(nd['s'])}: fittings #{', #'.join(map(str, nd['ids']))} at the same point "
                              f"share their restrained pipe")
@@ -270,5 +274,5 @@ def net_overlaps(fits, sets, settings):
                         netted=sum(alone.values()) - sum(d['bell'] for d in by_size.values()),
                         removed=sum(d['bell'] for d in by_size.values()),
                         lf_removed=round(sum(d['lf'] for d in by_size.values()), 1),
-                        by_size=by_size, spans=spans))
+                        by_size=by_size, spans=spans, ids=sorted(shared)))
     return out

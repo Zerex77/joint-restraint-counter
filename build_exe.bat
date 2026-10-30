@@ -8,7 +8,7 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt || goto :err
 pyinstaller --noconfirm --onefile --name JointRestraintCounter ^
   --add-data "restraintcalc\web;web" ^
-  --collect-all pypdfium2 --collect-all pypdfium2_raw --collect-data pdfminer ^
+  --collect-all pypdfium2 --collect-all pypdfium2_raw --collect-data pdfminer --collect-data reportlab ^
   run_app.py || goto :err
 echo.
 echo Done: dist\JointRestraintCounter.exe

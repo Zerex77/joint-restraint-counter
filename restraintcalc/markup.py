@@ -1,0 +1,391 @@
+"""Marked-up copy of the plan set.
+
+* a summary sheet in front: quantities, where the restraint table came from, double counts removed
+* on the details sheet: the restrained joint table boxed and labeled with the lines it was used for
+* on the utility sheets: every fitting callout boxed and labeled with its restraint count;
+  duplicates and other callouts that weren't counted are boxed in gray with the reason
+
+Markups are real PDF annotations (rectangle + text box) with author "Joint Restraint Counter",
+so they show in Bluebeam's Markups List and can be moved, edited, hidden or deleted.
+Positions from pdfplumber are page-as-displayed (top-left origin, rotation applied); they're
+converted back to PDF space here.
+"""
+import datetime
+import io
+
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject,
+                           NumberObject, TextStringObject)
+from reportlab.lib.pagesizes import landscape
+from reportlab.pdfgen import canvas
+
+from . import vocab
+
+AUTHOR = 'Joint Restraint Counter'
+BLUE = (0.10, 0.36, 0.72)
+ORANGE = (0.90, 0.45, 0.0)
+GRAY = (0.55, 0.57, 0.60)
+GREEN = (0.05, 0.55, 0.30)
+
+
+# ------------------------------------------------------------ coordinates
+
+class PageGeom:
+    def __init__(self, page):
+        mb = page.mediabox
+        self.x0, self.y0, self.x1, self.y1 = float(mb.left), float(mb.bottom), float(mb.right), float(mb.top)
+        self.rot = (page.get('/Rotate') or 0) % 360
+        W, H = self.x1 - self.x0, self.y1 - self.y0
+        self.dw, self.dh = (H, W) if self.rot in (90, 270) else (W, H)
+
+    def to_pdf(self, u, v):
+        """displayed (u right, v down from top-left) -> PDF user space"""
+        r = self.rot
+        if r == 0:
+            return self.x0 + u, self.y1 - v
+        if r == 90:
+            return self.x0 + v, self.y0 + u
+        if r == 180:
+            return self.x1 - u, self.y0 + v
+        return self.x1 - v, self.y1 - u
+
+    def rect(self, u0, v0, u1, v1):
+        a = self.to_pdf(u0, v0)
+        b = self.to_pdf(u1, v1)
+        return [min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])]
+
+    def matrix(self):
+        """maps display-upright form space onto the page so text reads upright on screen"""
+        return {0: [1, 0, 0, 1], 90: [0, 1, -1, 0], 180: [-1, 0, 0, -1], 270: [0, -1, 1, 0]}[self.rot] + [0, 0]
+
+
+# ------------------------------------------------------------ annotations
+
+def _esc(t):
+    return t.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
+
+
+def _latin(t):
+    return t.encode('latin-1', 'replace').decode('latin-1')
+
+
+def _font_res(writer):
+    if not hasattr(writer, '_rc_font'):
+        f = DictionaryObject({NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
+                              NameObject('/BaseFont'): NameObject('/Helvetica'),
+                              NameObject('/Encoding'): NameObject('/WinAnsiEncoding')})
+        writer._rc_font = writer._add_object(f)
+    return DictionaryObject({NameObject('/Font'): DictionaryObject({NameObject('/Helv'): writer._rc_font})})
+
+
+def _form(writer, w, h, content, geom, fonts=False):
+    s = DecodedStreamObject()
+    s.set_data(content.encode('latin-1', 'replace'))
+    s.update({NameObject('/Type'): NameObject('/XObject'), NameObject('/Subtype'): NameObject('/Form'),
+              NameObject('/BBox'): ArrayObject([FloatObject(0), FloatObject(0), FloatObject(w), FloatObject(h)]),
+              NameObject('/Matrix'): ArrayObject([FloatObject(v) for v in geom.matrix()])})
+    if fonts:
+        s[NameObject('/Resources')] = _font_res(writer)
+    return writer._add_object(s)
+
+
+def _rgb(c):
+    return ArrayObject([FloatObject(v) for v in c])
+
+
+def add_box(writer, page, geom, box, color, subject, contents, dashed=False, width=2.0):
+    u0, v0, u1, v1 = box
+    w, h = u1 - u0, v1 - v0
+    dash = '[6 4] 0 d ' if dashed else ''
+    ap = _form(writer, w, h, f"q {color[0]:.3f} {color[1]:.3f} {color[2]:.3f} RG {width} w {dash}"
+                             f"{width / 2} {width / 2} {w - width} {h - width} re S Q", geom)
+    bs = DictionaryObject({NameObject('/W'): FloatObject(width), NameObject('/S'): NameObject('/D' if dashed else '/S')})
+    if dashed:
+        bs[NameObject('/D')] = ArrayObject([NumberObject(6), NumberObject(4)])
+    a = DictionaryObject({
+        NameObject('/Type'): NameObject('/Annot'), NameObject('/Subtype'): NameObject('/Square'),
+        NameObject('/Rect'): ArrayObject([FloatObject(v) for v in geom.rect(u0, v0, u1, v1)]),
+        NameObject('/C'): _rgb(color), NameObject('/BS'): bs, NameObject('/F'): NumberObject(4),
+        NameObject('/T'): TextStringObject(AUTHOR), NameObject('/Subj'): TextStringObject(subject),
+        NameObject('/Contents'): TextStringObject(contents),
+        NameObject('/M'): TextStringObject(datetime.datetime.now().strftime("D:%Y%m%d%H%M%S")),
+        NameObject('/AP'): DictionaryObject({NameObject('/N'): ap})})
+    _attach(writer, page, a)
+
+
+def add_label(writer, page, geom, u, v, lines, color, size, subject, contents, fill=(1, 1, 0.92)):
+    """Text box whose top-left corner is at displayed (u, v)."""
+    lines = [_latin(l) for l in lines]
+    pad = size * 0.35
+    lh = size * 1.18
+    w = max(len(l) for l in lines) * size * 0.56 + 2 * pad
+    h = len(lines) * lh + 2 * pad - (lh - size)
+    u = min(max(2, u), geom.dw - w - 2)
+    v = min(max(2, v), geom.dh - h - 2)
+    txt = []
+    for i, l in enumerate(lines):
+        y = h - pad - size * 0.82 - i * lh
+        bold = l.startswith("#") or i == 0
+        txt.append(f"BT /Helv {size:.2f} Tf {pad:.2f} {y:.2f} Td ({_esc(l)}) Tj ET" +
+                   (f" BT /Helv {size:.2f} Tf {pad + 0.25:.2f} {y:.2f} Td ({_esc(l)}) Tj ET" if bold else ''))
+    content = (f"q {fill[0]} {fill[1]} {fill[2]} rg {color[0]:.3f} {color[1]:.3f} {color[2]:.3f} RG 1 w "
+               f"0.5 0.5 {w - 1:.2f} {h - 1:.2f} re B Q q {color[0]:.3f} {color[1]:.3f} {color[2]:.3f} rg "
+               + ' '.join(txt) + " Q")
+    ap = _form(writer, w, h, content, geom, fonts=True)
+    a = DictionaryObject({
+        NameObject('/Type'): NameObject('/Annot'), NameObject('/Subtype'): NameObject('/FreeText'),
+        NameObject('/Rect'): ArrayObject([FloatObject(x) for x in geom.rect(u, v, u + w, v + h)]),
+        NameObject('/Contents'): TextStringObject('\n'.join(lines)),
+        NameObject('/DA'): TextStringObject(f"{color[0]:.3f} {color[1]:.3f} {color[2]:.3f} rg /Helv {size:.1f} Tf"),
+        NameObject('/C'): _rgb(fill), NameObject('/F'): NumberObject(4),
+        NameObject('/Rotate'): NumberObject(geom.rot),
+        NameObject('/T'): TextStringObject(AUTHOR), NameObject('/Subj'): TextStringObject(subject),
+        NameObject('/RC'): TextStringObject(contents),
+        NameObject('/M'): TextStringObject(datetime.datetime.now().strftime("D:%Y%m%d%H%M%S")),
+        NameObject('/AP'): DictionaryObject({NameObject('/N'): ap})})
+    dr = DictionaryObject({NameObject('/Font'): _font_res(writer)['/Font']})
+    a[NameObject('/DR')] = dr
+    _attach(writer, page, a)
+    return (u, v, u + w, v + h)
+
+
+def _attach(writer, page, annot):
+    ref = writer._add_object(annot)
+    annot[NameObject('/P')] = page.indirect_reference
+    if '/Annots' not in page:
+        page[NameObject('/Annots')] = ArrayObject()
+    annots = page['/Annots']
+    if hasattr(annots, 'get_object'):
+        annots = annots.get_object()
+    annots.append(ref)
+
+
+# ------------------------------------------------------------ fitting labels
+
+def _size_txt(f):
+    return f"{f['size']}\"x{f['size2']}\"" if f.get('size2') else (f"{f['size']}\"" if f.get('size') else '?"')
+
+
+def fitting_label(f, d, shared):
+    """(label lines, counted?, needs a check?)"""
+    name = vocab.FIT_LABEL.get(f['kind'], f['kind']).upper()
+    qty = f"({f['qty']}) " if int(f.get('qty') or 1) > 1 else ''
+    head = f"#{f['id']} {qty}{_size_txt(f)} {name}"
+    if d is None:
+        why = next((x for x in f['flags'] if not x.startswith('line type')), 'unchecked by user')
+        if why.startswith(('duplicate of', 'possible duplicate')):
+            why = why.split(':')[0]
+        return [head + '  -  NOT COUNTED: ' + why[:60]], False, False
+    rl = d['legs'].split('; ')[0].split(' = ')[0] if d['legs'] != 'no restrained length' else 'no table value'
+    lines = [head, f"   MJ {d['mj']}  |  PIPE JT {d['bell']}{'*' if shared else ''}  |  RL {rl}"]
+    hard = [x for x in f['flags'] if not x.startswith(('line type', 'tapping valve'))]
+    if hard:
+        lines.append('   CHECK: ' + hard[0][:60])
+    return lines, True, bool(hard)
+
+
+def _hit(a, b, gap=2):
+    return not (a[2] + gap <= b[0] or b[2] + gap <= a[0] or a[3] + gap <= b[1] or b[3] + gap <= a[1])
+
+
+def _label_size(lines, size):
+    pad = size * 0.35
+    lh = size * 1.18
+    return max(len(_latin(l)) for l in lines) * size * 0.56 + 2 * pad, len(lines) * lh + 2 * pad - (lh - size)
+
+
+def place_label(box, w, h, taken, geom):
+    """Top-left corner for a w x h label near box, clear of labels/boxes already placed."""
+    u0, v0, u1, v1 = box
+    cands = [(u0, v0 - h - 3), (u0, v1 + 3), (u1 + 4, v0), (u0 - w - 4, v0)]
+    for k in range(1, 8):
+        cands += [(u0, v0 - h - 3 - k * (h + 3)), (u0, v1 + 3 + k * (h + 3))]
+    for u, v in cands:
+        u = min(max(2, u), geom.dw - w - 2)
+        v = min(max(2, v), geom.dh - h - 2)
+        r = (u, v, u + w, v + h)
+        if not any(_hit(r, t) for t in taken):
+            return u, v
+    return min(max(2, u0), geom.dw - w - 2), max(2, v0 - h - 3)
+
+
+# ------------------------------------------------------------ summary sheet
+
+def summary_pdf(project, result, sets, settings, table_info, fits):
+    buf = io.BytesIO()
+    W, H = landscape((11 * 72, 17 * 72))
+    c = canvas.Canvas(buf, pagesize=(W, H))
+    y = [H - 60]
+
+    def newpage():
+        c.showPage()
+        y[0] = H - 60
+
+    def text(t, size=10, bold=False, color=(0, 0, 0), x=50, gap=1.45):
+        if y[0] < 60:
+            newpage()
+        c.setFillColorRGB(*color)
+        c.setFont('Helvetica-Bold' if bold else 'Helvetica', size)
+        c.drawString(x, y[0], _latin(t))
+        y[0] -= size * gap
+
+    text('JOINT RESTRAINT QUANTITIES', 22, True, (0.09, 0.2, 0.31))
+    text(f"{project}   |   {datetime.date.today():%m/%d/%Y}   |   generated by {AUTHOR}", 11, color=(0.35, 0.4, 0.45))
+    y[0] -= 8
+    text('RESTRAINED JOINT TABLE', 13, True)
+    for line in table_info['lines']:
+        text(line, 10.5, color=table_info['color'])
+    y[0] -= 6
+    # summary table
+    text('QUANTITIES', 13, True)
+    cols = [50, 230, 300, 470, 640, 760]
+    hdr = ['Utility line', 'Size', 'Fitting joint restraints (MJ)', 'Pipe joint restraints', 'Total EA', 'Restrained LF']
+    c.setFillColorRGB(0.12, 0.23, 0.37)
+    c.rect(45, y[0] - 6, 800, 20, fill=1, stroke=0)
+    c.setFillColorRGB(1, 1, 1)
+    c.setFont('Helvetica-Bold', 10)
+    for x, h in zip(cols, hdr):
+        c.drawString(x, y[0], h)
+    y[0] -= 20
+    rows = [[r['line'], f"{r['size']}\"", r['mj'], r['bell'], r['total'], r['lf']] for r in result['summary']]
+    t = result['totals']
+    rows.append(['TOTAL', '', t['mj'], t['bell'], t['total'], t['lf']])
+    for k, r in enumerate(rows):
+        last = k == len(rows) - 1
+        if last:
+            c.setFillColorRGB(0.9, 0.93, 0.97)
+            c.rect(45, y[0] - 6, 800, 18, fill=1, stroke=0)
+        c.setFillColorRGB(0, 0, 0)
+        c.setFont('Helvetica-Bold' if last else 'Helvetica', 10.5)
+        for x, v in zip(cols, r):
+            c.drawString(x, y[0], str(v))
+        y[0] -= 18
+    y[0] -= 10
+    text('DOUBLE COUNTS REMOVED', 13, True)
+    dups = [f for f in fits if f.get('dup_of') and not f['include']]
+    text(f"{len(dups)} duplicate callout(s) left out (same fitting at the same station on plan, profile or another sheet; "
+         f"or the same callout repeated with no station).", 10.5)
+    if result.get('net_overlaps', True):
+        text(f"{result.get('overlap_removed', 0)} pipe joint(s) shared by neighboring fittings counted once "
+             f"(restrained lengths laid out by station).", 10.5)
+        for g in result.get('overlaps', []):
+            text(f"{g['line']}{' / ' + g['alignment'] if g['alignment'] != g['line'] else ''}, "
+                 f"{g['start']} to {g['end']}: {g['alone']} counted separately -> {g['netted']} counted once", 10, x=70)
+            for s in g['spans']:
+                text('- ' + s, 9, color=(0.3, 0.3, 0.3), x=90)
+        if result.get('no_station'):
+            text(f"{result['no_station']} counted fitting(s) have no station and are counted on their own.", 10.5,
+                 color=ORANGE)
+    else:
+        text('Overlapping restrained lengths were NOT netted out.', 10.5, color=ORANGE)
+    y[0] -= 6
+    text('SETTINGS', 13, True)
+    text('Pipe joints per leg: ' + ('conservative, ceil(L / pipe length)' if result['method'] != 'strict'
+                                    else 'strict, bells closer than L to the fitting'), 10.5)
+    for line, cfg in settings.get('lines', {}).items():
+        s = sets.get(cfg.get('set'))
+        text(f"{line}: {s['name'] if s else '(no table)'}, {cfg.get('joint_len', 20):g} ft pipe lengths", 10.5, x=70)
+    if result['missing']:
+        text('No table value (fitting joints counted, pipe joints not): ' + ', '.join(result['missing'])[:180], 10.5,
+             color=ORANGE)
+    y[0] -= 6
+    text('MARKUP KEY', 13, True)
+    for col, t2 in ((BLUE, 'Blue box: counted fitting. MJ = fitting joint restraints, PIPE JT = pipe joint restraints '
+                           '(* = shares restrained pipe with nearby fittings, counted once on this summary), RL = restrained length.'),
+                    (ORANGE, 'Orange box: counted, but check the note on the label.'),
+                    (GRAY, 'Gray dashed box: found but NOT counted (duplicate, existing, service line, no size...).'),
+                    (GREEN, 'Green box: the restrained joint table the counts came from.')):
+        c.setStrokeColorRGB(*col)
+        c.setLineWidth(2)
+        c.rect(50, y[0] - 2, 22, 11)
+        text(t2, 10, x=80)
+    text('Every markup is a PDF annotation (author "Joint Restraint Counter") and appears in the Bluebeam Markups List.',
+         9.5, color=(0.35, 0.4, 0.45))
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+# ------------------------------------------------------------ whole set
+
+def build(plan_path, project, result, sets, settings, tables, fits, sheets, table_info):
+    reader = PdfReader(plan_path)
+    writer = PdfWriter()
+    summ = PdfReader(io.BytesIO(summary_pdf(project, result, sets, settings, table_info, fits)))
+    for p in summ.pages:
+        writer.add_page(p)
+    nsum = len(summ.pages)
+    for p in reader.pages:
+        writer.add_page(p)
+    detail = {d['id']: d for d in result['detail']}
+    shared_ids = set()
+    for g in result.get('overlaps', []):
+        shared_ids.update(g.get('ids', []))
+    marked_pages = set()
+    # one box + one label per callout block (a block can hold several fittings: TEE W/ GATE VALVE)
+    blocks = {}
+    for f in fits:
+        if f.get('bbox'):
+            blocks.setdefault((f['page'], tuple(round(v, 1) for v in f['bbox'])), []).append(f)
+    taken = {}
+    for (pg, bb), group in blocks.items():
+        taken.setdefault(pg, []).append((bb[0] - 3, bb[1] - 3, bb[2] + 3, bb[3] + 3))
+    note_shared = False
+    for (pg, bb), group in sorted(blocks.items(), key=lambda kv: (kv[0][0], kv[0][1][1], kv[0][1][0])):
+        page = writer.pages[nsum + pg]
+        geom = PageGeom(page)
+        lines, any_on, any_check = [], False, False
+        for f in group:
+            d = detail.get(f['id']) if f.get('include') else None
+            sh = f['id'] in shared_ids and d is not None
+            note_shared |= sh
+            l, on, chk = fitting_label(f, d, sh)
+            lines += l
+            any_on |= on
+            any_check |= chk and on
+        color = (ORANGE if any_check else BLUE) if any_on else GRAY
+        subject = 'Joint restraint' if any_on else 'Joint restraint - not counted'
+        pad = 3
+        box = (bb[0] - pad, bb[1] - pad, bb[2] + pad, bb[3] + pad)
+        add_box(writer, page, geom, box, color, subject, '\n'.join(lines), dashed=not any_on,
+                width=2.0 if any_on else 1.5)
+        size = max(6.0, min(14.0, float(group[0].get('tsize') or 9) * 0.9))
+        w, h = _label_size(lines, size)
+        u, v = place_label(box, w, h, taken[pg], geom)
+        r = add_label(writer, page, geom, u, v, lines, color, size, subject, '\n'.join(lines),
+                      fill=(1, 1, 0.92) if any_on else (0.96, 0.96, 0.96))
+        taken[pg].append(r)
+        marked_pages.add(pg)
+    # the table(s) on the details sheet
+    for t in tables:
+        page = writer.pages[nsum + t['page']]
+        geom = PageGeom(page)
+        x0, y0, x1, y1 = t['bbox']
+        sid = t['material'] or 'Unspecified'
+        used = [l for l, cfg in settings.get('lines', {}).items() if cfg.get('set') == sid]
+        s = sets.get(sid)
+        if used:
+            lines = [f"RESTRAINT TABLE USED: {s['name'] if s else sid}", 'for ' + ', '.join(used)]
+            edits = (s or {}).get('edits') or []
+            if edits:
+                lines.append(f"EDITED IN THE TOOL ({len(edits)} cell{'s' if len(edits) > 1 else ''}): " + '; '.join(edits)[:90])
+            col = ORANGE if edits else GREEN
+        else:
+            lines = [f"Table read ({s['name'] if s else sid}), not used for any line"]
+            col = GRAY
+        add_box(writer, page, geom, (x0 - 6, y0 - 34, x1 + 6, y1 + 6), col, 'Joint restraint - table', '\n'.join(lines),
+                dashed=not used, width=2.5)
+        add_label(writer, page, geom, x0 - 6, y0 - 34 - 11 * 1.18 * len(lines) - 12, lines, col, 11,
+                  'Joint restraint - table', '\n'.join(lines), fill=(0.93, 0.98, 0.94) if col == GREEN else (1, 1, 0.92))
+        marked_pages.add(t['page'])
+    # bookmarks
+    writer.add_outline_item('Joint restraint summary', 0)
+    for i in sorted(marked_pages):
+        sh = sheets.get(i) or sheets.get(str(i + 1)) or ''
+        n = sum(1 for f in fits if f['page'] == i)
+        tag = 'restraint table' if any(t['page'] == i for t in tables) else f"{n} callout{'s' if n != 1 else ''}"
+        writer.add_outline_item(f"{sh or 'Page ' + str(i + 1)} ({tag})", nsum + i)
+    writer.page_mode = '/UseOutlines'
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()

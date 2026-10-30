@@ -9,11 +9,16 @@ It runs as a single Windows `.exe`: nothing to install, and nothing leaves your 
 1. Double-click `JointRestraintCounter.exe`. A small console window opens and your browser shows the app.
    Keep the console open while you work and close it when you're done.
 2. Drop the plan set PDF on the page.
-3. **Step 1, Restrained joint table:** the tool finds the page with the table and reads it into a grid
-   (minimum restrained length in feet, by fitting and pipe size). A picture of the table from the
-   plans sits next to the grid. Check it, and fix any cell; the counts update right away.
-   PVC and DIP tables are kept separate. If the table wasn't found, type its PDF page number and
-   click **Re-read table**, or **Add a table by hand**.
+3. **Step 1, Restrained joint table:** the tool searches every sheet for the utility department's
+   restrained joint table (usually on a details sheet) and reads it into a grid (minimum restrained
+   length in feet, by fitting and pipe size), next to a picture of the table from the plans.
+   PVC and DIP tables are kept separate. A banner says exactly where the lengths came from, e.g.
+   *"PVC table: read from the plans, sheet C-9.0 (PDF page 5). Used for: Water main, Force main."*
+   * Any cell you change is highlighted yellow (hover to see what the plans say), and the change is
+     listed in the banner, the Excel file, the summary sheet and on the table in the marked-up plans.
+   * A table added by hand is labeled **entered by hand, not read from the plans** everywhere.
+   * If no table was found, the banner says so in red. Type the details sheet's PDF page number and
+     click **Re-read table**.
 4. **Step 2, Fittings:** every fitting callout found on the utility sheets (bends, vertical bends,
    tees, crosses, valves, tapping sleeves & valves, plugs/caps/dead ends, reducers), with its sheet,
    station, line (water / force main / reclaimed / fire), size and quantity. Click a row to see the
@@ -30,7 +35,26 @@ It runs as a single Windows `.exe`: nothing to install, and nothing leaves your 
    alignments that both start at 10+00, give them different names (e.g. WM-A, WM-B) so their stations
    aren't mixed together.
 5. **Step 3, Quantities:** choose which table and pipe length (20 ft PVC, 18 ft DIP by default) each
-   line uses, then **Download Excel**. **Save count** saves your edits to a file you can open again later.
+   line uses, then **Download Excel** and/or **Download marked-up plans**. **Save count** saves your
+   edits to a file you can open again later.
+
+## Marked-up plans
+
+**Download marked-up plans** gives you the whole plan set back with:
+* **a summary sheet in front:** quantities by line and size, where the table came from (and any
+  cells changed from it), the double counts that were removed, the settings, and a markup key
+* **the restraint table** on the details sheet boxed in green and labeled with the lines it was used
+  for (orange if cells were changed in the tool, gray dashed if it wasn't used)
+* **every fitting callout** boxed and labeled, e.g. `#7 8"x6" TEE (BRANCH)  MJ 3 | PIPE JT 3 | RL 1 x 47 ft (branch)`
+  * blue: counted
+  * orange: counted, check the note on the label
+  * gray dashed: found but not counted, with the reason (e.g. `duplicate of #6`, `existing / removed fitting`)
+  * `*` after PIPE JT: shares restrained pipe with nearby fittings; the summary sheet counts it once
+* bookmarks to the summary and every marked sheet
+
+The markups are real PDF annotations (rectangles and text boxes, author *Joint Restraint Counter*),
+so in Bluebeam they show in the **Markups List** and can be moved, edited, hidden, filtered or
+exported like any other markup. Rotated sheets are handled; labels read upright.
 
 ## How restraints are counted
 

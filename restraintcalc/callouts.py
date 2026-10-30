@@ -170,7 +170,7 @@ def scan_page(plan, i):
         for f in fits:
             b = x['block']
             f.update(page=i, sheet=sheet, station=x['sta'], line=line or 'Unassigned', material=mat or '',
-                     text=b.text, bbox=[b.x0, b.y0, b.x1, b.y1])
+                     text=b.text, bbox=[b.x0, b.y0, b.x1, b.y1], tsize=b.lines[0].size)
             if how:
                 f['flags'].append(how)
             out.append(f)

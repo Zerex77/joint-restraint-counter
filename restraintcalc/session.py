@@ -6,7 +6,7 @@ import re
 import threading
 import traceback
 
-from . import callouts, calc, report, tables, vocab
+from . import callouts, calc, markup, report, tables, vocab
 from .pdftext import PlanPDF
 
 DEFAULT_LEN = {'PVC': 20, 'DIP': 18, 'HDPE': 50}
@@ -128,6 +128,9 @@ class Session:
 
     def _read_tables(self, pages):
         self.tables = tables.read_tables(self.plan, pages, self.progress)
+        for t in self.tables:
+            w, h = self.plan.size(t['page'])
+            t['sheet'] = callouts._sheet_number(self.plan.words(t['page']), w, h)
         sets, self.set_notes = tables.build_sets(self.tables)
         self.sets = {s['id']: s for s in sets}
 
@@ -197,8 +200,8 @@ class Session:
             old = self.sets.get(sid, {})
             self.sets[sid] = dict(id=sid, name=d.get('name') or old.get('name') or sid,
                                   material=d.get('material', old.get('material', '')),
-                                  data=data, sources=old.get('sources', []) + (['edited'] if 'edited' not in
-                                                                               old.get('sources', []) else []))
+                                  data=data, sources=old.get('sources', []), orig=old.get('orig', {}))
+            self.sets[sid]['edits'] = tables.edits(self.sets[sid])
             self.recompute()
             return self.sets[sid]
 
@@ -264,6 +267,38 @@ class Session:
                     cur['joint_len'] = max(1.0, float(cfg['joint_len']))
             self.recompute()
 
+    def table_info(self):
+        """Where the restraint lengths came from, in plain lines (for the banner, Excel and markup)."""
+        lines, warn = [], False
+        if not self.tables and not self.sets:
+            return dict(lines=['NO RESTRAINED JOINT TABLE FOUND IN THE PLANS. Nothing could be counted from a table.'],
+                        color=markup.ORANGE, ok=False, sources=[])
+        srcs = []
+        for t in self.tables:
+            srcs.append(dict(id=t['id'], page=t['page'] + 1, sheet=t.get('sheet', ''), title=t['title'],
+                             set=t['material'] or 'Unspecified'))
+        for sid, s in self.sets.items():
+            used = [l for l, cfg in self.settings['lines'].items() if cfg.get('set') == sid]
+            from_plans = [x for x in srcs if x['set'] == sid]
+            if from_plans:
+                where = ', '.join(f"sheet {x['sheet']} (PDF page {x['page']})" if x['sheet'] else f"PDF page {x['page']}"
+                                  for x in from_plans)
+                t = f"{s['name']}: read from the plans, {where}"
+            else:
+                t = f"{s['name']}: ENTERED BY HAND, not read from the plans"
+                warn = True
+            t += f". Used for: {', '.join(used) if used else 'nothing'}."
+            if s.get('edits'):
+                t += f" {len(s['edits'])} cell(s) changed from the plans: " + '; '.join(s['edits'])
+                warn = True
+            lines.append(t)
+        return dict(lines=lines, color=markup.ORANGE if warn else markup.GREEN, ok=not warn, sources=srcs)
+
+    def markup_pdf(self):
+        with self.lock:
+            return markup.build(self.plan.path, self.name, self.result, self.sets, self.settings, self.tables,
+                                self.fits, self.sheets, self.table_info())
+
     # ------------------------------------------------------------ output
     def state(self):
         with self.lock:
@@ -272,25 +307,27 @@ class Session:
                 file=self.name, npages=P.npages if P else 0,
                 table_pages=fmt_pages(self.table_pages), scan_pages=fmt_pages(self.scan_pages),
                 linework_pages=fmt_pages(self.linework_pages),
-                tables=[dict(id=t['id'], page=t['page'] + 1, title=t['title'], material=t['material'],
+                tables=[dict(id=t['id'], page=t['page'] + 1, sheet=t.get('sheet', ''), title=t['title'],
+                             material=t['material'],
                              bbox=t['bbox'], source=t['source'],
                              columns=t['columns'], rows=[dict(key=r['key'], raw=r['raw']) for r in t['rows']])
                         for t in self.tables],
                 sets=list(self.sets.values()), set_notes=self.set_notes,
                 kinds=vocab.KINDS, fit_kinds=list(vocab.FIT_LABEL.items()), line_types=vocab.LINE_TYPES,
                 fits=self.fits, sheets={str(k + 1): v for k, v in self.sheets.items()},
-                settings=self.settings, result=self.result, job=self.job.state())
+                settings=self.settings, result=self.result, job=self.job.state(),
+                table_info=dict((k, v) for k, v in self.table_info().items() if k != 'color') if P else None)
 
     def page_image(self, page, dpi=60, crop=None, box=None):
         return self.plan.render(page, dpi, crop, box)
 
     def excel(self):
         with self.lock:
-            return report.workbook(self.name, self.result, self.sets, self.settings, self.fits)
+            return report.workbook(self.name, self.result, self.sets, self.settings, self.fits, self.table_info())
 
     def save_project(self):
         with self.lock:
-            return json.dumps(dict(version=1, file=self.name, sets=self.sets, fits=self.fits,
+            return json.dumps(dict(version=2, file=self.name, sets=self.sets, fits=self.fits, tables=self.tables,
                                    settings=self.settings), indent=1)
 
     def load_project(self, text):
@@ -298,6 +335,7 @@ class Session:
         with self.lock:
             self.sets = d.get('sets') or {}
             self.fits = d.get('fits') or []
+            self.tables = d.get('tables') or []
             self.settings = d.get('settings') or self.settings
             self.settings.setdefault('net_overlaps', True)
             for f in self.fits:

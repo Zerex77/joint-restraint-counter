@@ -35,6 +35,9 @@ td.n,th.n{text-align:right}
 .setbox h3{margin:0 0 8px;font-size:14px;display:flex;gap:8px;align-items:center}
 .src img{max-width:100%;border:1px solid var(--line);border-radius:6px;display:block;margin-bottom:6px}
 .src .cap{color:var(--mute);font-size:12px;margin-bottom:12px}
+.src-ok{background:#eaf5ee;color:var(--ok);border-radius:6px;padding:8px 12px;margin:8px 0}
+.src-bad{background:#fde8e7;color:var(--bad);border-radius:6px;padding:8px 12px;margin:8px 0;font-weight:600}
+.grid input.edited{background:#fff2cc;border-color:#e0b400}
 .note{background:var(--warnbg);color:var(--warn);border-radius:6px;padding:8px 10px;margin:8px 0;font-size:13px}
 .empty{color:var(--mute);padding:20px;text-align:center;border:1px dashed var(--line);border-radius:8px}
 .fitwrap{display:grid;grid-template-columns:1fr 360px;gap:16px}
@@ -77,7 +80,8 @@ small.m{color:var(--mute)}
   <button onclick="pick()">Open plan set PDF</button>
   <button onclick="loadProj()">Open saved count</button>
   <button onclick="location.href='/api/project'" class="needpdf">Save count</button>
-  <button class="primary needpdf" onclick="location.href='/api/excel'">Download Excel</button>
+  <button class="needpdf" onclick="location.href='/api/excel'">Download Excel</button>
+  <button class="primary needpdf" onclick="getMarkup()">Download marked-up plans</button>
   <input type="file" id="file" accept=".pdf" class="hide">
   <input type="file" id="pfile" accept=".json" class="hide">
 </header>
@@ -94,6 +98,7 @@ small.m{color:var(--mute)}
       <p class="sub">Minimum restrained length (ft) for each fitting and pipe size, as read from the plans. Check it against the picture and fix any cell; changes recount right away.</p>
       <div class="row" style="margin-bottom:10px">Table on PDF page(s) <input class="pages" id="tpages" type="text"> <button onclick="rereadTables()">Re-read table</button>
         <button onclick="newSet()">Add a table by hand</button><span id="status"></span></div>
+      <div id="tsource"></div>
       <div id="setnotes"></div>
       <div class="sets"><div id="sets"></div><div class="src" id="srcs"></div></div>
     </section>
@@ -190,24 +195,48 @@ function kindLabel(k){return (S.kinds.find(x=>x[0]==k)||[k,k])[1]}
 function sortKeys(a,b){const f=s=>s.split('x').map(Number);const A=f(a),B=f(b);return A[0]-B[0]||(A[1]||0)-(B[1]||0)}
 function renderSets(){
   const notes=[];
-  if(!S.sets.length) notes.push('No restrained joint table was found. Enter the page it is on and click Re-read table, or add a table by hand.');
+  const TI=S.table_info;
+  if(TI){
+    if(!S.sets.length) $('tsource').innerHTML=`<div class="src-bad">No restrained joint table was found in this plan set. Find the details sheet with the table, type its PDF page number above and click Re-read table. ${S.linework_pages?`Pages ${esc(S.linework_pages)} have their text drawn as linework, so a table there can't be read; re-plot the PDF with text as text, or`:'If the table can\'t be read,'} enter it by hand with Add a table by hand; it will be marked "entered by hand" on the summary, Excel and markup.</div>`;
+    else $('tsource').innerHTML=`<div class="${TI.ok?'src-ok':'src-bad'}">${TI.ok?'&#10003; Using the restrained joint table from the plans.':'&#9888; Check the table:'}<br>${TI.lines.map(esc).join('<br>')}</div>`;
+  }
   S.set_notes.forEach(n=>notes.push(n));
   $('setnotes').innerHTML=notes.map(n=>`<div class="note">${esc(n)}</div>`).join('');
   $('sets').innerHTML=S.sets.map((s,si)=>{
     const kinds=S.kinds.map(k=>k[0]).filter(k=>s.data[k]);
     const keys=[...new Set(kinds.flatMap(k=>Object.keys(s.data[k])))].sort(sortKeys);
     const add=S.kinds.filter(k=>!s.data[k[0]]).map(k=>`<option value="${k[0]}">${esc(k[1])}</option>`).join('');
-    return `<div class="setbox" data-si="${si}"><h3>${esc(s.name)} <small class="m">${s.sources.length?'from '+esc(s.sources.join(', ')):''}</small>
+    return `<div class="setbox" data-si="${si}"><h3>${esc(s.name)} <small class="m">${tableFrom(s)}</small>
       <span style="flex:1"></span><button onclick="delSet(${si})" title="Remove this table">Remove</button></h3>
       <table class="grid"><tr><th>Size (in)</th>${kinds.map(k=>`<th class="n">${esc(kindLabel(k))}</th>`).join('')}</tr>
-      ${keys.map(key=>`<tr><td>${esc(key)}"</td>${kinds.map(k=>`<td class="n"><input type="text" data-k="${k}" data-key="${esc(key)}" value="${s.data[k][key]??''}" onchange="saveSet(${si})"></td>`).join('')}</tr>`).join('')}
+      ${keys.map(key=>`<tr><td>${esc(key)}"</td>${kinds.map(k=>`<td class="n">${cell(s,k,key,si)}</td>`).join('')}</tr>`).join('')}
       </table>
       <div class="row" style="margin-top:8px">
         <input type="text" placeholder='size e.g. 8 or 8x6' style="width:130px" id="nk${si}"> <button onclick="addRow(${si})">Add size</button>
         ${add?`<select id="nc${si}">${add}</select> <button onclick="addCol(${si})">Add column</button>`:''}
       </div></div>`}).join('') || '';
   $('srcs').innerHTML=S.tables.map(t=>{const b=t.bbox;const q=`p=${t.page}&dpi=110&x0=${b[0]-15}&y0=${b[1]-45}&x1=${b[2]+15}&y1=${b[3]+10}`;
-    return `<img src="/api/page?${q}" alt="table"><div class="cap">${esc(t.id)}: ${esc(t.title||'(no title)')} &middot; page ${t.page}${t.material?' &middot; '+t.material:''}</div>`}).join('');
+    return `<img src="/api/page?${q}" alt="table"><div class="cap">${esc(t.title||'(no title)')} &middot; ${t.sheet?'sheet '+esc(t.sheet)+', ':''}PDF page ${t.page}${t.material?' &middot; '+t.material:''}</div>`}).join('');
+}
+function tableFrom(s){
+  const t=S.tables.filter(t=>(t.material||'Unspecified')==s.id);
+  let x=t.length?'from '+t.map(t=>(t.sheet?'sheet '+t.sheet+', ':'')+'PDF page '+t.page).join('; '):'entered by hand';
+  if(s.edits&&s.edits.length) x+=` &middot; <span style="color:var(--warn)">${s.edits.length} cell${s.edits.length>1?'s':''} changed from the plans (yellow)</span>`;
+  return x;
+}
+function cell(s,k,key,si){
+  const o=(s.orig||{})[k]||{}, v=s.data[k][key], was=o[key];
+  const ed=was!==v;
+  const tip=ed?(was===undefined?'not in the plans table':'plans say '+was):'';
+  return `<input type="text" class="${ed?'edited':''}" title="${esc(tip)}" data-k="${k}" data-key="${esc(key)}" value="${v??''}" onchange="saveSet(${si})">`;
+}
+function getMarkup(){
+  $('status').textContent='Marking up the plans...';
+  fetch('/api/markup').then(async r=>{
+    if(!r.ok){err((await r.json()).error);return}
+    const b=await r.blob(); const a=document.createElement('a'); a.href=URL.createObjectURL(b);
+    a.download=(S.file||'plans')+'_restraint_markup.pdf'; a.click(); $('status').textContent='';
+  });
 }
 function gridData(si){
   const box=document.querySelector(`.setbox[data-si="${si}"]`), data={};

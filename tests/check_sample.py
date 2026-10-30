@@ -21,4 +21,17 @@ S.set_settings({'net_overlaps': False})
 assert S.result['totals']['total'] == 86, S.result['totals']
 S.set_settings({'net_overlaps': True, 'method': 'strict'})
 assert S.result['totals']['total'] == 55, S.result['totals']
+# marked-up plan set: summary sheet in front, every callout and both tables marked
+import io
+from pypdf import PdfReader
+S.set_settings({'method': 'conservative'})
+pdf = PdfReader(io.BytesIO(S.markup_pdf()))
+assert len(pdf.pages) == S.plan.npages + 1, len(pdf.pages)
+ann = [a.get_object() for p in pdf.pages for a in (p.get('/Annots') or [])]
+assert all(a['/T'] == 'Joint Restraint Counter' for a in ann)
+blocks = {(f['page'], tuple(f['bbox'])) for f in S.fits if f.get('bbox')}
+assert len(ann) == 2 * (len(blocks) + len(S.tables)), (len(ann), len(blocks))
+assert 'RESTRAINED JOINT TABLE' in pdf.pages[0].extract_text().upper()
+info = S.table_info()
+assert info['ok'] and 'sheet C-9.0' in info['lines'][0], info
 print('sample plan set OK')

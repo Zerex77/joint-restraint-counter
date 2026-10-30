@@ -32,7 +32,7 @@ def _table(ws, r0, headers, rows, widths=None):
     return r0 + len(rows) + 1
 
 
-def workbook(project, result, sets, settings, fits):
+def workbook(project, result, sets, settings, fits, table_info=None):
     wb = Workbook()
     ws = wb.active
     ws.title = 'Summary'
@@ -42,6 +42,9 @@ def workbook(project, result, sets, settings, fits):
     ws['A3'] = ('Count method: ' + ('conservative, ceil(L / pipe length) pipe joints per leg'
                                     if result['method'] != 'strict' else
                                     'strict, only pipe joints closer than L to the fitting'))
+    if table_info:
+        ws['A4'] = 'Restrained joint table: ' + ' | '.join(table_info['lines'])
+        ws['A4'].font = Font(bold=True, color='18794E' if table_info.get('ok') else 'C00000')
     rows = [[r['line'], f"{r['size']}\"", r['mj'], r['bell'], r['total'], r['lf']] for r in result['summary']]
     t = result['totals']
     rows.append(['TOTAL', '', t['mj'], t['bell'], t['total'], t['lf']])
@@ -113,7 +116,17 @@ def workbook(project, result, sets, settings, fits):
         keys = sorted({key for k in kinds for key in s['data'][k]},
                       key=lambda x: [float(v) for v in x.split('x')])
         rows = [[key + '"'] + [s['data'][k].get(key, '') for k in kinds] for key in keys]
-        _table(ws4, 1, ['Size'] + [vocab.KIND_LABEL[k] + ' (ft)' for k in kinds], rows, [9] + [14] * len(kinds))
+        end = _table(ws4, 1, ['Size'] + [vocab.KIND_LABEL[k] + ' (ft)' for k in kinds], rows, [9] + [14] * len(kinds))
+        orig = s.get('orig') or {}
+        hl = PatternFill('solid', fgColor='FFF2CC')
+        for i, key in enumerate(keys):
+            for j, k in enumerate(kinds):
+                if orig.get(k, {}).get(key) != s['data'][k].get(key):
+                    ws4.cell(2 + i, 2 + j).fill = hl
+        note = ('Values read from the plans.' if s.get('orig') and not s.get('edits') else
+                'Entered by hand, not read from the plans.' if not s.get('orig') else
+                'Yellow cells were changed from the plans: ' + '; '.join(s['edits']))
+        ws4.cell(end + 1, 1, note).font = Font(italic=True, color='C00000' if s.get('edits') or not s.get('orig') else '18794E')
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

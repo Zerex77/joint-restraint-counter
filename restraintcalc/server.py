@@ -70,6 +70,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, S.excel(),
                                   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                                   {'Content-Disposition': f'attachment; filename="{name}"'})
+            if u.path == '/api/markup':
+                name = (S.name or 'plans') + '_restraint_markup.pdf'
+                return self._send(200, S.markup_pdf(), 'application/pdf',
+                                  {'Content-Disposition': f'attachment; filename="{name}"'})
             if u.path == '/api/project':
                 return self._send(200, S.save_project(), 'application/json',
                                   {'Content-Disposition': f'attachment; filename="{S.name or "plans"}_restraints.json"'})
