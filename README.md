@@ -20,8 +20,15 @@ It runs as a single Windows `.exe`: nothing to install, and nothing leaves your 
    callout boxed on the sheet. Uncheck anything that shouldn't count, fix anything misread, or add
    fittings it missed.
    These are left unchecked automatically, with a note saying why:
-   * the same fitting at the same station on one sheet (plan and profile both call it out)
+   * **duplicates:** the same fitting, size and station on the same alignment anywhere in the set
+     (plan and profile, match lines, enlarged plans, overall utility plans). A plan horizontal bend
+     and a profile vertical bend at the same station count as one bend.
+   * **possible duplicates:** the same callout with no station repeated on one sheet. Check it back on
+     if it really is a second fitting.
    * existing / removed fittings, service lines under 3", hydrant assemblies, callouts with no size
+   Each fitting has an **Alignment** (defaults to its line type). If a plan set has two water main
+   alignments that both start at 10+00, give them different names (e.g. WM-A, WM-B) so their stations
+   aren't mixed together.
 5. **Step 3, Quantities:** choose which table and pipe length (20 ft PVC, 18 ft DIP by default) each
    line uses, then **Download Excel**. **Save count** saves your edits to a file you can open again later.
 
@@ -44,8 +51,26 @@ Pipe joint (bell) restraints per leg:
 * **Strict:** `ceil(L / J) - 1`, counting only the bells closer than L to the fitting.
 
 Vertical bends use the vertical-bend column if the table has one, otherwise the horizontal value.
-Where fittings are closer together than their restrained lengths, the overlap isn't netted out, so
-the count runs a little high there.
+
+### Overlapping restrained lengths (no double counting)
+
+With **Net out overlapping restrained lengths** on (the default), each fitting's restrained zones are
+laid out by station along its alignment. Each pipe joint is counted once, even where zones overlap:
+
+* Between two fittings **D** ft apart, restrained **F** ft from one and **B** ft from the other:
+  `pipe joints = min(joints(F) + joints(B), joints(D))`
+* Fittings at the same station (e.g. valve + plug) share one point, and the longest zone each way governs.
+  An offset pair called out together ("(2) 8" 45° BENDS") is treated the same way; the short piece between
+  the bends is held by the fittings' own MJ restraints.
+* Tee branches, and fittings on a reducing tee's branch ("8"x6" TEE W/ 6" GV"), run off the main's
+  alignment and are counted on their own.
+* Plugs, caps and tapping valves restrain toward the rest of the line. A reducer restrains toward its
+  large-size side.
+* Fittings with no station can't be placed, so they're counted on their own; the results say how many.
+  Type a station in step 2 to include them.
+
+The results show every overlap that was netted out, and the Excel file has an **Overlaps** sheet.
+Fitting (MJ) restraints aren't affected; every fitting joint gets one.
 
 ## Limits
 

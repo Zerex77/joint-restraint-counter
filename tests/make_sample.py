@@ -51,6 +51,7 @@ def sheet_plan1(c):
     block(c, 900, 760, ['STA 12+10.00', '8"x6" TEE', 'W/ 6" GATE VALVE'])
     block(c, 1250, 760, ['STA 13+50.00', '8" 45° V.B. (TYP. OF 2)'])
     block(c, 600, 640, ['STA 10+45.20', '(2) 8" 45° BENDS'])
+    block(c, 1700, 640, ['4" FM 22 1/2° BEND'])          # no station, repeats the plan callout
 
 
 def sheet_plan2(c):
@@ -61,6 +62,14 @@ def sheet_plan2(c):
     block(c, 500, 940, ['STA 30+10.00', '6" 90° BEND'])
     block(c, 1100, 940, ['STA 31+75.00', '6" x 6" TEE'])
     block(c, 1700, 940, ['STA 33+00.00', '6" RW PLUG W/ 2" BLOW-OFF'])
+
+
+def sheet_enlarged(c):
+    border(c, 'ENLARGED WATER PLAN AT CUL-DE-SAC', 'C-5.2')
+    c.setLineWidth(3)
+    c.line(300, 900, 1400, 900)
+    block(c, 500, 930, ['8" PVC WATER MAIN'], 10)
+    block(c, 1100, 860, ['STA 15+80.0', '6" GATE VALVE & PLUG'])   # same fittings as C-5.0
 
 
 def table_grid(c, x, y, colw, rowh, header, rows, title, hdr_lines=2):
@@ -131,6 +140,8 @@ def main(out):
     sheet_plan1(c)
     c.showPage()
     sheet_plan2(c)
+    c.showPage()
+    sheet_enlarged(c)
     c.showPage()
     sheet_details(c)
     c.showPage()

@@ -66,9 +66,19 @@ def workbook(project, result, sets, settings, fits):
             r += 1
             ws.cell(r, 1, m)
     r += 2
-    ws.cell(r, 1, 'Restrained lengths of fittings close together overlap and are not netted out, '
-                  'so the count runs high where fittings sit within L of each other. '
-                  'Check against the plans before ordering.').alignment = Alignment(wrap_text=False)
+    if result.get('net_overlaps', True):
+        ws.cell(r, 1, f"Overlapping restrained lengths netted out by station: {result.get('overlap_removed', 0)} "
+                      f"pipe joints that would have been counted twice were removed (see Overlaps sheet).")
+        if result.get('no_station'):
+            r += 1
+            ws.cell(r, 1, f"{result['no_station']} counted fitting(s) have no station, so they couldn't be checked "
+                          f"for overlap and are counted on their own.")
+    else:
+        ws.cell(r, 1, 'Overlapping restrained lengths were NOT netted out; the pipe joint count runs high '
+                      'where fittings sit within L of each other.')
+    r += 1
+    ws.cell(r, 1, 'Duplicate callouts (same fitting at the same station on plan, profile or another sheet) '
+                  'are left out; see the Counted column on the All callouts sheet.')
 
     ws2 = wb.create_sheet('Fittings')
     rows = [[d['id'], d['sheet'] or d['page'], d['page'], d['station'], d['line'], d['fitting'], d['qty'],
@@ -78,12 +88,23 @@ def workbook(project, result, sets, settings, fits):
            rows, [5, 8, 7, 11, 15, 30, 5, 13, 8, 46, 10, 10, 10, 40])
     ws2.freeze_panes = 'A2'
 
+    wso = wb.create_sheet('Overlaps')
+    rows = []
+    for g in result.get('overlaps', []):
+        sizes = ', '.join(f"{k}\": -{v['bell']} jts, -{v['lf']:g} LF" for k, v in g['by_size'].items())
+        rows.append([g['line'], g['alignment'], f"{g['start']} to {g['end']}", g['fittings'], g['alone'], g['netted'],
+                     g['removed'], g['lf_removed'], sizes, '\n'.join(g['spans'])])
+    _table(wso, 1, ['Line', 'Alignment', 'Stations', 'Fittings', 'Pipe joints counted separately',
+                    'Pipe joints counted once', 'Removed', 'LF removed', 'By size', 'Where'],
+           rows or [['No overlapping restrained lengths found', '', '', '', '', '', '', '', '', '']],
+           [15, 15, 22, 9, 14, 14, 10, 10, 30, 90])
+
     ws3 = wb.create_sheet('All callouts')
-    rows = [[f['id'], f.get('sheet') or '', f['page'] + 1, f.get('station', ''), f['line'],
+    rows = [[f['id'], f.get('sheet') or '', f['page'] + 1, f.get('station', ''), f['line'], f.get('alignment', ''),
              vocab.FIT_LABEL.get(f['kind'], f['kind']), f['size'] or '', f.get('size2') or '', f['qty'],
              'yes' if f['include'] else 'no', ' '.join(f['text'].split()), '; '.join(f['flags'])] for f in fits]
-    _table(ws3, 1, ['#', 'Sheet', 'PDF page', 'Station', 'Line', 'Fitting', 'Size', 'Size 2', 'Qty', 'Counted',
-                    'Callout text', 'Flags'], rows, [5, 8, 7, 11, 15, 22, 6, 6, 5, 8, 50, 50])
+    _table(ws3, 1, ['#', 'Sheet', 'PDF page', 'Station', 'Line', 'Alignment', 'Fitting', 'Size', 'Size 2', 'Qty', 'Counted',
+                    'Callout text', 'Flags'], rows, [5, 8, 7, 11, 15, 15, 22, 6, 6, 5, 8, 50, 50])
     ws3.freeze_panes = 'A2'
 
     for sid, s in sets.items():

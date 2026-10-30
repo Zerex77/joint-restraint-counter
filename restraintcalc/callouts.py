@@ -177,12 +177,32 @@ def scan_page(plan, i):
     return out, sheet
 
 
+def station_ft(sta):
+    """'12+10.00' -> 1210.0 (None if blank)."""
+    if not sta:
+        return None
+    a, b = sta.replace(' ', '').split('+', 1)
+    try:
+        return int(a) * 100 + float(b)
+    except ValueError:
+        return None
+
+
+def _dup_kind(k):
+    # a bend called out as horizontal in plan and vertical in profile is still one bend
+    return k[1:] if k.startswith('vbend') else k
+
+
 def finalize(fits):
-    """Default include flags, small-pipe filter, duplicates (same station + fitting on one sheet)."""
-    seen = {}
+    """Default include flags, small-pipe filter, and duplicate callouts:
+      * same alignment + station + fitting + size anywhere in the set (plan & profile, match lines,
+        enlarged plans, overall utility plans)
+      * the same callout text with no station repeated on one sheet."""
+    seen, seen_text = {}, {}
     for n, f in enumerate(fits):
         f['id'] = n + 1
         f['include'] = True
+        f.setdefault('alignment', f['line'])
         if f['kind'] == 'hydrant':
             f['include'] = False
             f['flags'].append('hydrant assembly: count its tee/valve separately if not called out')
@@ -197,13 +217,29 @@ def finalize(fits):
             if big < 3:
                 f['include'] = False
                 f['flags'].append('smaller than 3": service line, not counted')
-        if f['station']:
-            key = (f['page'], f['station'], f['kind'], f['size'], f['size2'])
+        if not f['include']:
+            continue
+        st = station_ft(f['station'])
+        if st is not None:
+            key = (f['alignment'], round(st, 1), _dup_kind(f['kind']), f['size'], f['size2'])
             if key in seen:
+                first = seen[key]
                 f['include'] = False
-                f['flags'].append(f"same fitting and station as #{seen[key]} on this sheet (plan and profile?)")
+                where = 'on this sheet (plan and profile?)' if first['page'] == f['page'] else \
+                    f"on sheet {first.get('sheet') or 'p' + str(first['page'] + 1)} (match line / repeated view?)"
+                f['flags'].append(f"duplicate of #{first['id']}: same fitting and station {where}")
+                f['dup_of'] = first['id']
             else:
-                seen[key] = f['id']
+                seen[key] = f
+        else:
+            key = (f['page'], ' '.join(f['text'].split()).upper(), f['kind'], f['size'], f['size2'], f['clause'])
+            if key in seen_text:
+                f['include'] = False
+                f['flags'].append(f"possible duplicate of #{seen_text[key]['id']}: same callout, no station, "
+                                  f"same sheet. Check it back on if it's a second fitting")
+                f['dup_of'] = seen_text[key]['id']
+            else:
+                seen_text[key] = f
     return fits
 
 

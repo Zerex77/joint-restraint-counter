@@ -68,7 +68,7 @@ class Session:
         self.set_notes = []
         self.fits = []
         self.sheets = {}
-        self.settings = dict(method='conservative', lines={})
+        self.settings = dict(method='conservative', net_overlaps=True, lines={})
         self.result = None
         self.linework_pages = []
 
@@ -216,7 +216,7 @@ class Session:
             for f in self.fits:
                 if f['id'] not in ids:
                     continue
-                for k in ('include', 'qty', 'line', 'kind', 'size', 'size2', 'station'):
+                for k in ('include', 'qty', 'line', 'kind', 'size', 'size2', 'station', 'alignment'):
                     if k in d:
                         v = d[k]
                         if k in ('size', 'size2'):
@@ -225,6 +225,14 @@ class Session:
                                 v = v.split('x')[0]
                         if k == 'qty':
                             v = max(0, int(v or 0))
+                        if k == 'station' and v:
+                            from .callouts import station_ft
+                            if station_ft(v) is None:
+                                raise ValueError(f'"{v}" isn\'t a station. Use the form 12+10.00')
+                        if k == 'line' and f.get('alignment') in (None, '', f['line']):
+                            f['alignment'] = v
+                        if k == 'alignment':
+                            v = (v or '').strip() or f['line']
                         f[k] = v
             self.recompute()
 
@@ -232,7 +240,8 @@ class Session:
         with self.lock:
             nid = max([f['id'] for f in self.fits], default=0) + 1
             f = dict(id=nid, page=max(0, int(d.get('page') or 1) - 1), sheet='', station=d.get('station', ''),
-                     line=d.get('line') or 'Water main', material='', kind=d.get('kind') or 'bend45',
+                     line=d.get('line') or 'Water main', alignment=d.get('alignment') or d.get('line') or 'Water main',
+                     material='', kind=d.get('kind') or 'bend45',
                      size=vocab.size_key(str(d.get('size') or '')) or None,
                      size2=vocab.size_key(str(d.get('size2') or '')) or None,
                      qty=int(d.get('qty') or 1), include=True, flags=['added by hand'], existing=False,
@@ -245,6 +254,8 @@ class Session:
         with self.lock:
             if d.get('method') in ('conservative', 'strict'):
                 self.settings['method'] = d['method']
+            if 'net_overlaps' in d:
+                self.settings['net_overlaps'] = bool(d['net_overlaps'])
             for line, cfg in (d.get('lines') or {}).items():
                 cur = self.settings['lines'].setdefault(line, {})
                 if 'set' in cfg:
@@ -288,5 +299,8 @@ class Session:
             self.sets = d.get('sets') or {}
             self.fits = d.get('fits') or []
             self.settings = d.get('settings') or self.settings
+            self.settings.setdefault('net_overlaps', True)
+            for f in self.fits:
+                f.setdefault('alignment', f['line'])
             self.name = d.get('file') or self.name
             self.recompute()

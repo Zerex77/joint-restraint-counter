@@ -46,7 +46,7 @@ jobs:
             }
             $st = Invoke-RestMethod http://127.0.0.1:8775/api/state
             Write-Output "Total restraints: $($st.result.totals.total)"
-            if ($st.result.totals.total -eq 86) { $ok = $true }
+            if ($st.result.totals.total -eq 75) { $ok = $true }
           }
           Stop-Process -Id $p.Id -Force
           if (-not $ok) { Write-Error "exe did not count the sample plans correctly"; exit 1 }

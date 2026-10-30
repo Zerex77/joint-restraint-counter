@@ -44,6 +44,7 @@ td.n,th.n{text-align:right}
 .fits tr.sel td{background:var(--acc2)}
 .fits input[type=text]{width:46px}
 .fits input[type=number]{width:48px}
+.fits input.al{width:96px}.fits input.sta{width:76px}
 .fits select{max-width:150px}
 .flag{color:var(--warn);font-size:12px}
 .soft{color:#8a94a3;font-size:11px;font-style:italic}
@@ -128,15 +129,17 @@ small.m{color:var(--mute)}
           <p class="sub" style="margin-bottom:6px"><b>How pipe joints are counted</b></p>
           <label><input type="radio" name="method" value="conservative" onchange="setMethod(this.value)"> Conservative: ceil(L / pipe length) per leg</label><br>
           <label><input type="radio" name="method" value="strict" onchange="setMethod(this.value)"> Strict: only bells closer than L to the fitting</label>
+          <label style="display:block;margin-top:10px"><input type="checkbox" id="net" onchange="setNet(this.checked)"> Net out overlapping restrained lengths (by station)</label>
           <p class="sub" style="margin:14px 0 6px"><b>Each utility line</b></p>
           <table id="lines"></table>
-          <p class="sub" style="margin-top:14px;font-size:12px">Fitting joint restraints are one per fitting joint (bend 2, tee 3, valve 2, plug 1, reducer 2). Pipe joint restraints are the bells inside the restrained length on each leg. Overlapping restrained lengths of fittings close together aren't netted out, so the count runs a little high there.</p>
+          <p class="sub" style="margin-top:14px;font-size:12px">Fitting joint restraints are one per fitting joint (bend 2, tee 3, valve 2, plug 1, reducer 2). Pipe joint restraints are the bells inside the restrained length on each leg. Duplicate callouts (same fitting at the same station on plan, profile or another sheet) are left out in step 2. With netting on, fittings on the same alignment that are closer than their restrained lengths share pipe joints, so each joint is counted once. Fittings with no station can't be placed and are counted on their own.</p>
         </div>
         <div>
           <div class="kpis" id="kpis"></div>
           <div id="missing"></div>
           <table id="summary"></table>
-          <details style="margin-top:12px"><summary>How each fitting was counted</summary><div style="max-height:420px;overflow:auto"><table id="detail"></table></div></details>
+          <div id="overlaps"></div>
+          <details style="margin-top:12px"><summary>How each fitting was counted (before overlaps are netted out)</summary><div style="max-height:420px;overflow:auto"><table id="detail"></table></div></details>
         </div>
       </div>
     </section>
@@ -144,7 +147,7 @@ small.m{color:var(--mute)}
 </main>
 <script>
 let S=null, sel=null, ftab='all';
-const soft=x=>/^line type taken|^tapping valve/.test(x);
+const soft=x=>/^line type taken|^tapping valve|^duplicate of/.test(x);
 const hard=f=>f.flags.filter(x=>!soft(x));
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -235,17 +238,18 @@ function renderFits(){
   const lineOpts=v=>S.line_types.map(l=>`<option ${l==v?'selected':''}>${esc(l)}</option>`).join('');
   const kindOpts=v=>S.fit_kinds.map(([k,l])=>`<option value="${k}" ${k==v?'selected':''}>${esc(l)}</option>`).join('');
   const rows=S.fits.filter(f=>ftab=='all'||(ftab=='on'&&f.include)||(ftab=='off'&&!f.include)||(ftab=='flag'&&hard(f).length));
-  $('fits').innerHTML=`<tr><th></th><th>#</th><th>Sheet</th><th>Station</th><th>Line</th><th>Fitting</th><th>Size</th><th>x Size</th><th>Qty</th><th>Callout / flags</th></tr>`+
+  $('fits').innerHTML=`<tr><th></th><th>#</th><th>Sheet</th><th>Station</th><th>Line</th><th title="Fittings on the same alignment are checked for overlapping restrained lengths by station">Alignment</th><th>Fitting</th><th>Size</th><th>x Size</th><th>Qty</th><th>Callout / flags</th></tr>`+
    rows.map(f=>`<tr class="${f.include?'':'off'} ${sel==f.id?'sel':''}" onclick="show(${f.id})">
     <td><input type="checkbox" ${f.include?'checked':''} onclick="event.stopPropagation()" onchange="upd(${f.id},{include:this.checked})"></td>
-    <td>${f.id}</td><td>${esc(f.sheet||'')} <small class="m">p${f.page+1}</small></td><td>${esc(f.station)}</td>
+    <td>${f.id}</td><td>${esc(f.sheet||'')} <small class="m">p${f.page+1}</small></td><td><input type="text" class="sta" value="${esc(f.station)}" placeholder="none" onchange="upd(${f.id},{station:this.value})"></td>
     <td><select onchange="upd(${f.id},{line:this.value})">${lineOpts(f.line)}</select></td>
+    <td><input type="text" class="al" value="${esc(f.alignment||f.line)}" onchange="upd(${f.id},{alignment:this.value})"></td>
     <td><select onchange="upd(${f.id},{kind:this.value})">${kindOpts(f.kind)}</select></td>
     <td><input type="text" value="${esc(f.size||'')}" onchange="upd(${f.id},{size:this.value})"></td>
     <td><input type="text" value="${esc(f.size2||'')}" onchange="upd(${f.id},{size2:this.value})"></td>
     <td><input type="number" min="0" value="${f.qty}" onchange="upd(${f.id},{qty:this.value})"></td>
     <td><div class="callout">${esc(f.clause||f.text)}</div>${f.flags.map(x=>soft(x)?`<div class="soft">${esc(x)}</div>`:`<div class="flag">&#9888; ${esc(x)}</div>`).join('')}</td></tr>`).join('')
-   + (rows.length?'':`<tr><td colspan="10"><div class="empty">Nothing here.</div></td></tr>`);
+   + (rows.length?'':`<tr><td colspan="11"><div class="empty">Nothing here.</div></td></tr>`);
   $('a_line').innerHTML=lineOpts('Water main'); $('a_kind').innerHTML=kindOpts('bend45');
 }
 async function upd(id,ch){S=await api('/api/fit',Object.assign({id},ch)); render()}
@@ -265,6 +269,7 @@ async function addFit(){
 }
 /* ---------------- results */
 async function setMethod(m){S=await api('/api/settings',{method:m}); render()}
+async function setNet(v){S=await api('/api/settings',{net_overlaps:v}); render()}
 async function setLine(line,ch){S=await api('/api/settings',{lines:{[line]:ch}}); render()}
 function renderResults(){
   document.querySelectorAll('input[name=method]').forEach(r=>r.checked=r.value==S.settings.method);
@@ -272,7 +277,16 @@ function renderResults(){
   $('lines').innerHTML=`<tr><th>Line</th><th>Table</th><th class="n">Pipe length (ft)</th></tr>`+lines.map(l=>{const c=S.settings.lines[l];
     return `<tr><td>${esc(l)}</td><td><select onchange="setLine('${esc(l)}',{set:this.value})">${S.sets.map(s=>`<option value="${esc(s.id)}" ${s.id==c.set?'selected':''}>${esc(s.name)}</option>`).join('')||'<option>(no table)</option>'}</select></td>
     <td class="n"><input type="number" style="width:60px" value="${c.joint_len}" onchange="setLine('${esc(l)}',{joint_len:this.value})"></td></tr>`}).join('');
+  $('net').checked=S.settings.net_overlaps!==false;
   const R=S.result; if(!R)return; const t=R.totals;
+  const dups=S.fits.filter(f=>f.dup_of&&!f.include).length;
+  let ov='';
+  if(R.net_overlaps!==false){
+    ov=`<div class="note" style="background:#eaf5ee;color:var(--ok)">Double counts removed: ${dups} duplicate callout${dups==1?'':'s'} left out, and ${R.overlap_removed} pipe joint${R.overlap_removed==1?'':'s'} where restrained lengths overlap.${R.no_station?` ${R.no_station} counted fitting${R.no_station==1?' has':'s have'} no station, so ${R.no_station==1?'it is':'they are'} counted on ${R.no_station==1?'its':'their'} own; add a station in step 2 to include ${R.no_station==1?'it':'them'}.`:''}</div>`;
+    if(R.overlaps.length) ov+=`<details open><summary>Overlaps netted out</summary><table><tr><th>Line / alignment</th><th>Stations</th><th class="n">Counted separately</th><th class="n">Counted once</th><th class="n">Removed</th><th>Where</th></tr>`+
+      R.overlaps.map(g=>`<tr><td>${esc(g.line)}${g.alignment!=g.line?' / '+esc(g.alignment):''}</td><td>${esc(g.start)} to ${esc(g.end)}</td><td class="n">${g.alone}</td><td class="n">${g.netted}</td><td class="n"><b>-${g.removed}</b></td><td style="font-size:12px">${g.spans.map(esc).join('<br>')}</td></tr>`).join('')+`</table></details>`;
+  } else ov=`<div class="note">Overlapping restrained lengths are not netted out, so pipe joints between fittings close together are counted more than once.</div>`;
+  $('overlaps').innerHTML=ov;
   $('kpis').innerHTML=`<div><span>Total restraints</span><b class="big">${t.total}</b></div><div><span>Fitting (MJ) restraints</span><b class="big">${t.mj}</b></div><div><span>Pipe joint restraints</span><b class="big">${t.bell}</b></div><div><span>Restrained pipe</span><b class="big">${Math.round(t.lf).toLocaleString()} LF</b></div>`;
   $('missing').innerHTML=R.missing.length?`<div class="note">No table value for: ${esc(R.missing.join(', '))}. Their fitting joints are counted but not the pipe joints. Add the value in step 1.</div>`:'';
   $('summary').innerHTML=`<tr><th>Utility line</th><th>Size</th><th class="n">Fitting joint restraints (EA)</th><th class="n">Pipe joint restraints (EA)</th><th class="n">Total (EA)</th><th class="n">Restrained pipe (LF)</th></tr>`+
