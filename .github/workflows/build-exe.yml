@@ -18,7 +18,13 @@ jobs:
       - name: Install Tesseract OCR (bundled into the exe)
         run: |
           choco install tesseract --no-progress -y
-          Get-ChildItem "C:\Program Files\Tesseract-OCR" | Select-Object Name
+          # bundle English only (the installer brings many languages)
+          New-Item -ItemType Directory -Force -Path tess_min | Out-Null
+          Copy-Item "C:\Program Files\Tesseract-OCR\*" tess_min -Recurse -Force
+          Get-ChildItem tess_min\tessdata -Recurse -File | Where-Object { $_.Name -notin @('eng.traineddata','osd.traineddata') -and $_.Extension -eq '.traineddata' } | Remove-Item -Force
+          Remove-Item -Recurse -Force tess_min\tessdata\script -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force tess_min\doc, tess_min\*.html -ErrorAction SilentlyContinue
+          "{0:N0} MB" -f ((Get-ChildItem tess_min -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
         shell: pwsh
       - name: Test on the sample plan sets (source)
         run: |
@@ -29,7 +35,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --onefile --name JointRestraintCounter
           --add-data "restraintcalc/web;web"
-          --add-data "C:\Program Files\Tesseract-OCR;tesseract"
+          --add-data "tess_min;tesseract"
           --collect-all pypdfium2 --collect-all pypdfium2_raw --collect-data pdfminer --collect-data reportlab --collect-submodules cv2
           run_app.py
       - name: Test the exe starts and reads the sample plans
